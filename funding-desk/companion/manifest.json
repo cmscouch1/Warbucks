@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Warbucks · Reviewed answers",
+  "description": "Copy blank application prompts and fill exact matches after review. Never submits forms.",
+  "version": "1.0.0",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_popup": "popup.html" }
+}
