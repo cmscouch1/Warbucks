@@ -12,12 +12,31 @@ import {
   UserRound,
 } from "lucide-react";
 import { Options, Panel, ReadNotice, date } from "./ui";
+import { applicationListing } from "./discovery";
 import { problem, suggest, wordCount, fit } from "./engine";
 import { extract, field, pdfFields } from "./requirements";
 import { attach, discard, download, packet, safe } from "./files";
 
-export function Workspace({ app, profile, save, back, onProfile, current, remove }) {
+function isReviewed(f) {
+  if (f.reviewed !== true || !f.label.trim()) return false;
+  if (f.kind === "proof") return f.file ? !!(f.file.id && f.file.name && !f.separate) : f.separate === true;
+  return !problem(f, f.text ?? "");
+}
+
+export function Workspace({
+  app,
+  profile,
+  save,
+  back,
+  onProfile,
+  current,
+  expired,
+  remove,
+  storageError,
+  sourceChecked,
+}) {
   const { fields, item } = app;
+  const listing = applicationListing(item, current);
   const [index, select] = useState(0);
   const [adding, add] = useState(false);
   const [busy, spin] = useState(false);
@@ -33,23 +52,29 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
   const draft = f && suggest(f, profile, item);
   const value = f?.text ?? draft?.text ?? "";
   const proof = f?.kind === "proof";
-  const issue = f && !proof && problem(f, value);
-  const reviewed = fields.filter((x) => x.reviewed).length;
-  const answers = fields
-    .filter((x) => x.reviewed && !x.pdf && x.kind === "entry")
+  const issue = f && (!f.label.trim() ? "Add a title above" : !proof && problem(f, value));
+  const reviewedFields = fields.filter(isReviewed);
+  const reviewed = reviewedFields.length;
+  const answers = reviewedFields
+    .filter((x) => !x.pdf && x.kind === "entry")
     .map(({ prompt, text }) => ({ prompt, text }));
   const complete = fields.length > 0 && reviewed === fields.length;
+  // Old imports only stored maxChars; retain that ceiling until the form is reimported.
+  const hardLimit =
+    f?.pdf || f?.portal ? ("hardMaxChars" in f ? f.hardMaxChars : (f.maxChars ?? null)) : undefined;
+  const cap = (limit) => (hardLimit == null ? limit : Math.min(hardLimit, limit ?? Infinity));
   const conflict = fit(item, profile).conflict;
   const update = (patch) => save({ ...app, ...patch });
   function modify(patch) {
-    update({ fields: fields.map((x, i) => (i === index ? { ...x, reviewed: false, ...patch } : x)) });
     tell("");
+    return update({ fields: fields.map((x, i) => (i === index ? { ...x, reviewed: false, ...patch } : x)) });
   }
   function append(newFields, extra = {}) {
     if (!newFields.length) throw Error("No fields found. Add an individual prompt or choose another form.");
-    update({ ...extra, fields: [...fields, ...newFields] });
+    if (!update({ ...extra, fields: [...fields, ...newFields] })) return false;
     focusItem(fields.length);
     add(false);
+    return true;
   }
   async function run(task) {
     spin(true);
@@ -62,19 +87,25 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
       spin(false);
     }
   }
+  async function saveFile(file, commit) {
+    const reference = await attach(file);
+    if (!editor.current || !commit(reference)) {
+      await discard(reference);
+      throw Error("Application changed while attaching the file. Try attaching it again.");
+    }
+  }
   async function importPdf(file) {
     const { readForm } = await import("./documents");
     const entries = await readForm(new Uint8Array(await file.arrayBuffer()));
     if (!entries.length) throw Error("No empty, editable PDF text fields. Add prompts manually.");
-    const pdf = await attach(file);
-    append(pdfFields(entries), { pdf });
+    await saveFile(file, (pdf) => append(pdfFields(entries), { pdf }));
   }
   function fileInput(task, accept) {
     return (
       <input
         type="file"
         accept={accept}
-        disabled={busy}
+        disabled={busy || !!storageError}
         onChange={(e) => {
           const file = e.target.files[0];
           e.target.value = "";
@@ -91,8 +122,6 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
     if (!confirm(`Remove “${f.label}” from this application?`)) return;
     const rest = fields.filter((_, i) => i !== index);
     const pdf = rest.some((x) => x.pdf) ? app.pdf : undefined;
-    if (!pdf) discard(app.pdf);
-    discard(f.file);
     update({ fields: rest, pdf });
     select(Math.max(0, index - 1));
     tell("");
@@ -112,7 +141,7 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
       <h1>{item.title}</h1>
       <div className="between">
         <p>
-          {item.sponsor} · Deadline: {date(item.deadline)}
+          {item.sponsor} · Deadline: {date(listing.deadline)}
         </p>
         <Options
           label="Application status"
@@ -132,17 +161,27 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
           Your applicant type may not match. Check who can submit before preparing responses.
         </p>
       )}
-      {item.source !== "manual" && (!current || current.deadline !== item.deadline) && (
-        <p className="alert">
-          This saved notice is missing from the current catalog or its deadline has changed. Check the
-          sponsor’s site.
-        </p>
+      {expired ? (
+        <p className="alert">This round closed on {date(expired)}. Your work is still available here.</p>
+      ) : (
+        sourceChecked &&
+        (!current || listing.deadline !== (item.deadline ?? null) || listing.schedule !== item.schedule) && (
+          <p className="alert">
+            {current
+              ? `The schedule changed. Saved deadline: ${date(item.deadline)}.`
+              : "This saved notice is no longer in the current catalog."}{" "}
+            Check the sponsor’s site.
+          </p>
+        )
       )}
       <details className="notice">
         <summary>Review source & eligibility</summary>
         <ReadNotice item={item} />
+        {listing.schedule && listing.schedule !== item.schedule && (
+          <p className="prose">Current schedule: {listing.schedule}</p>
+        )}
       </details>
-      <div className="editor">
+      <div className="editor" inert={busy} aria-busy={busy}>
         <aside>
           <h3>Application checklist</h3>
           <small>
@@ -151,8 +190,8 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
           <div className="tasks">
             {fields.map((x, i) => (
               <button key={i} aria-pressed={i === index} onClick={() => focusItem(i)}>
-                {x.reviewed ? <CheckCircle2 size={17} /> : <Circle size={17} />}
-                <span>{x.label}</span>
+                {isReviewed(x) ? <CheckCircle2 size={17} /> : <Circle size={17} />}
+                <span>{x.label.trim() || "Untitled requirement"}</span>
               </button>
             ))}
           </div>
@@ -219,7 +258,22 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                   <Trash2 size={17} />
                 </button>
               </div>
-              <h2>{f.label}</h2>
+              <h2>{f.label.trim() || "Untitled requirement"}</h2>
+              {!f.label.trim() && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const label = new FormData(e.target).get("label").trim();
+                    if (label) modify({ label });
+                  }}
+                >
+                  <label>
+                    Missing title
+                    <input name="label" required pattern=".*\S.*" />
+                  </label>
+                  <button className="btn">Save title</button>
+                </form>
+              )}
               {f.prompt !== f.label && <p className="quote">{f.prompt}</p>}
               {proof ? (
                 <>
@@ -237,7 +291,6 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                       <button
                         className="text"
                         onClick={() => {
-                          discard(f.file);
                           modify({ file: null });
                         }}
                       >
@@ -247,7 +300,7 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                   ) : (
                     <label>
                       Attach original · stored in this browser
-                      {fileInput(async (file) => modify({ file: await attach(file), separate: false }))}
+                      {fileInput((file) => saveFile(file, (ref) => modify({ file: ref, separate: false })))}
                     </label>
                   )}
                   {!f.file && (
@@ -265,7 +318,7 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                 <>
                   <p>
                     {f.text !== undefined
-                      ? "Saved answer · profile changes won’t overwrite it."
+                      ? "Your answer · profile changes won’t overwrite it."
                       : draft.text
                         ? `Profile suggestion · ${draft.sources.join(", ")}`
                         : draft.error ||
@@ -280,8 +333,8 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                   <div className="between">
                     <small className={issue ? "warning" : ""}>
                       {wordCount(value)}
-                      {f.maxWords ? ` / ${f.maxWords}` : ""} words · {value.length}
-                      {f.maxChars ? ` / ${f.maxChars}` : ""} characters {issue && `· ${issue}`}
+                      {f.maxWords != null ? ` / ${f.maxWords}` : ""} words · {value.length}
+                      {f.maxChars != null ? ` / ${f.maxChars}` : ""} characters {issue && `· ${issue}`}
                     </small>
                     {f.text !== undefined && draft.text && draft.text !== value && (
                       <button
@@ -311,7 +364,8 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                             minWords,
                             minChars,
                             maxWords,
-                            maxChars: f.pdf ? f.maxChars : maxChars,
+                            maxChars: cap(maxChars),
+                            hardMaxChars: hardLimit,
                           });
                         }}
                       />
@@ -323,9 +377,15 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                           <input
                             type="number"
                             min="1"
-                            value={f[key] || ""}
-                            disabled={(f.pdf || f.portal) && i === 1}
-                            onChange={(e) => modify({ [key]: Number(e.target.value) || undefined })}
+                            value={f[key] ?? ""}
+                            max={i ? (hardLimit ?? undefined) : undefined}
+                            disabled={i === 1 && hardLimit === 0}
+                            onChange={(e) => {
+                              const max = e.target.valueAsNumber;
+                              if (e.target.value && (!Number.isSafeInteger(max) || max < 1)) return;
+                              const limit = e.target.value ? max : undefined;
+                              modify({ [key]: i ? cap(limit) : limit, hardMaxChars: hardLimit });
+                            }}
                           />
                         </label>
                       ))}
@@ -384,15 +444,15 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
                   className="btn primary"
                   disabled={busy || !!issue || (proof && !f.separate && !f.file)}
                   onClick={() => {
-                    modify({ text: value, reviewed: !f.reviewed });
-                    if (!f.reviewed) {
-                      const next = fields.findIndex((x, i) => i !== index && !x.reviewed);
+                    modify({ text: value, reviewed: !isReviewed(f) });
+                    if (!isReviewed(f)) {
+                      const next = fields.findIndex((x, i) => i !== index && !isReviewed(x));
                       if (next >= 0) focusItem(next);
                     }
                   }}
                 >
                   <Check />
-                  {f.reviewed ? "Reopen item" : "Mark reviewed"}
+                  {isReviewed(f) ? "Reopen item" : "Mark reviewed"}
                 </button>
               </div>
             </React.Fragment>
@@ -417,8 +477,6 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
           className="text"
           onClick={() => {
             if (!confirm("Delete this application, including drafts and attached files?")) return;
-            discard(app.pdf);
-            fields.forEach((x) => discard(x.file));
             remove();
           }}
         >
@@ -434,8 +492,8 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
         </button>
       </div>
       <p>
-        Saved in this browser. Export includes reviewed items only. Check formatting, eligibility, signatures
-        and all sponsor rules before submitting yourself.
+        {storageError ? "Changes may be unsaved." : "Saved in this browser."} Export includes reviewed items
+        only. Check formatting, eligibility, signatures and all sponsor rules before submitting yourself.
       </p>
       {adding && (
         <Panel title="Add requirements" close={() => add(false)}>
@@ -443,13 +501,14 @@ export function Workspace({ app, profile, save, back, onProfile, current, remove
             onSubmit={(e) => {
               e.preventDefault();
               const { kind, prompt, label } = Object.fromEntries(new FormData(e.target));
-              run(() =>
-                append(
+              run(() => {
+                if (!prompt.trim()) throw Error("Enter the sponsor’s prompt or instructions.");
+                return append(
                   kind === "auto"
                     ? extract(prompt, true)
-                    : [field(label.trim() || prompt.slice(0, 80), prompt, kind)],
-                ),
-              );
+                    : [field(label.trim() || prompt.trim().slice(0, 80), prompt.trim(), kind)],
+                );
+              });
             }}
           >
             <label>

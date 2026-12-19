@@ -48,10 +48,29 @@ test("multiple NSF rounds cannot inherit one federal close or outlive a finite s
   await store.refresh();
   const current = store.snapshot("2027-07-01");
   assert.equal(current.items[0].deadline, null);
+  assert.deepEqual(current.expired, {});
   assert.deepEqual(current.sources.map((s) => s.count), [1, 1]);
   const expired = store.snapshot("2028-02-11");
   assert.equal(expired.items.length, 0);
+  assert.deepEqual(expired.expired, { [solicitation.id]: "2028-02-10", [federal.id]: "2028-02-10" });
   assert.deepEqual(expired.sources.map((s) => s.count), [0, 0]);
+});
+
+test("expiry index includes only confirmed past dates and survives cache reload", async (t) => {
+  const dir = await directory(t);
+  const nsf = source({ ...solicitation, number: "NSF 26-526", id: "nsf:26-526", lastDeadline: "2026-10-23" });
+  const grant = source({ ...federal, deadline: "2026-12-19" });
+  const store = await catalog([grant, nsf], dir);
+  await store.refresh();
+  assert.deepEqual(store.snapshot("2026-12-19").expired, { "nsf:26-526": "2026-10-23" });
+  const restored = await catalog([grant, nsf], dir);
+  assert.deepEqual(restored.snapshot("2026-12-20").expired, {
+    "nsf:26-526": "2026-10-23",
+    [federal.id]: "2026-12-19",
+  });
+  grant.list = async () => [federal];
+  await restored.refresh(true);
+  assert.deepEqual(restored.snapshot("2026-12-20").expired, { "nsf:26-526": "2026-10-23" });
 });
 
 test("bad cache cannot break other sources and failed loads retry without losing valid data", async (t) => {

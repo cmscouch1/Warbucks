@@ -603,6 +603,11 @@ form {
   gap: 16px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.storage {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
 .alert {
   background: #fff3dc;
   color: #734811;

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowDownWideNarrow,
@@ -19,22 +19,16 @@ import "@fontsource/inter/latin-600.css";
 import "@fontsource/inter/latin-700.css";
 import "@fontsource-variable/newsreader";
 import { Landscape } from "./Landscape";
-import { Facts, Link, Options, Panel, ReadNotice, Save, Type } from "./ui";
-import { discover, filters } from "./discovery";
+import { Facts, Link, Options, Panel, ReadNotice, Save, Type, date } from "./ui";
+import { applicationListing, discover, filters, indexListings, toggleBookmark } from "./discovery";
 import { fit, profileFields, evidenceFields } from "./engine";
 import { extract } from "./requirements";
 import { Workspace } from "./Workspace";
+import { openDesk, storageKey } from "./desk";
+import { discard } from "./files";
 import "./style.css";
 
 const pages = { Discover: Compass, Saved: Bookmark, Applications: FileText };
-const storage = "warbucks:desk:1";
-function loadDesk() {
-  try {
-    return JSON.parse(localStorage.getItem(storage)) || { profile: {}, saved: {}, apps: {} };
-  } catch {
-    return { profile: {}, saved: {}, apps: {} };
-  }
-}
 function useCatalog() {
   const [data, set] = useState({ items: [], sources: [], today: new Date().toISOString().slice(0, 10) });
   const [error, warn] = useState("");
@@ -70,9 +64,10 @@ function useCatalog() {
 
 function App() {
   const { data, busy, error, sync } = useCatalog();
-  const [desk, setDesk] = useState(loadDesk);
+  const [store] = useState(() => openDesk());
+  const [{ desk, error: storageError }, setDesk] = useState(store.snapshot);
   const { profile, saved, apps } = desk;
-  const [storageError, setStorageError] = useState(false);
+  const [cleanupError, setCleanupError] = useState(false);
   const [page, go] = useState("Discover");
   const [panel, open] = useState(null);
   const [editing, edit] = useState(null);
@@ -80,13 +75,22 @@ function App() {
   const [limit, show] = useState(18);
   const search = useRef(null);
   useEffect(() => {
-    try {
-      localStorage.setItem(storage, JSON.stringify(desk));
-      setStorageError(false);
-    } catch {
-      setStorageError(true);
-    }
-  }, [desk]);
+    const stale = (event) => {
+      if (event.key === storageKey || event.key === null)
+        setDesk((old) => ({ ...old, error: store.changed }));
+    };
+    window.addEventListener("storage", stale);
+    return () => window.removeEventListener("storage", stale);
+  }, [store]);
+  useEffect(() => {
+    if (!storageError) return;
+    const warn = (event) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [storageError]);
   useEffect(() => {
     const shortcut = (e) => {
       if (
@@ -112,28 +116,46 @@ function App() {
     change(filters);
     window.scrollTo(0, 0);
   };
-  const update = (patch) => setDesk((old) => ({ ...old, ...patch }));
-  const saveApp = (app) => update({ apps: { ...apps, [app.item.id]: app } });
-  function toggle(item) {
-    const copy = { ...saved };
-    if (copy[item.id]) delete copy[item.id];
-    else copy[item.id] = item;
-    update({ saved: copy });
+  function update(patch) {
+    const { desk, error, removed = [] } = store.commit(patch);
+    setDesk({ desk, error });
+    Promise.all(removed.map(discard)).catch(() => setCleanupError(true));
   }
-  function start(item, manual = false) {
-    if (!apps[item.id]) saveApp({ item, fields: extract(item.instructions || "", manual), status: "Draft" });
+  function saveApp(app) {
+    const latest = store.snapshot().desk.apps;
+    if (latest[app.item.id] !== apps[app.item.id]) return false;
+    update({ apps: { ...latest, [app.item.id]: app } });
+    return store.snapshot().desk.apps[app.item.id] === app;
+  }
+  function toggle(item) {
+    update({ saved: toggleBookmark(saved, currentFor(item) || item) });
+  }
+  function start(item) {
+    const existing = applicationFor(item);
+    if (!existing)
+      saveApp({ item, fields: extract(item.instructions || "", item.source === "manual"), status: "Draft" });
     close();
     navigate("Applications");
-    edit(item.id);
+    edit(existing?.item.id || item.id);
   }
-  const byId = new Map(data.items.map((x) => [x.id, x]));
+  const currentFor = useMemo(() => indexListings(data.items), [data.items]);
+  const bookmarkFor = useMemo(() => indexListings(Object.values(saved)), [saved]);
+  const applicationFor = indexListings(Object.values(apps), (app) => app.item);
+  const applications = Object.values(apps).map((x) => x.item);
   const pool =
     page === "Discover"
-      ? data.items
+      ? [
+          ...data.items,
+          ...applications.filter((x) => x.source === "manual" && (!x.deadline || x.deadline >= data.today)),
+        ]
       : page === "Saved"
-        ? Object.values(saved).map((x) => byId.get(x.id) || x)
-        : Object.values(apps).map((x) => x.item);
-  const results = discover(pool, filter, profile, data.today);
+        ? [...new Set(Object.values(saved).map((x) => currentFor(x) || x))]
+        : applications.map((item) => applicationListing(item, currentFor(item)));
+  const results = editing ? [] : discover(pool, filter, profile, data.today, data.sources);
+  const expiredOn = (item) => {
+    const last = data.expired?.[item.id] || item.lastDeadline || item.deadline;
+    return last && last < data.today ? last : null;
+  };
   const activeFilters = [filter.source, filter.minimum, filter.within].filter(Boolean).length;
   const failed = data.sources.filter((s) => s.error);
   const profileButton = () => open("profile");
@@ -173,8 +195,14 @@ function App() {
         </div>
       </header>
       {storageError && (
+        <div className="alert storage" role="alert">
+          {storageError}
+        </div>
+      )}
+      {cleanupError && (
         <div className="alert" role="alert">
-          Browser storage unavailable or full. Recent edits are not saved. Download your work before leaving.
+          A detached file could not be removed from browser storage. Export your work before clearing site
+          data.
         </div>
       )}
       {error && (
@@ -184,17 +212,27 @@ function App() {
       )}
       {editing ? (
         <Workspace
+          key={editing}
           app={apps[editing]}
+          storageError={storageError}
           profile={profile}
           save={saveApp}
-          back={() => edit(null)}
+          back={() => {
+            edit(null);
+            window.scrollTo(0, 0);
+          }}
           onProfile={profileButton}
-          current={byId.get(editing)}
+          current={currentFor(apps[editing].item)}
+          expired={expiredOn(applicationListing(apps[editing].item, currentFor(apps[editing].item)))}
+          sourceChecked={
+            !!data.sources.find((s) => s.id === apps[editing].item.source && s.updated && !s.error)
+          }
           remove={() => {
             const copy = { ...apps };
             delete copy[editing];
             update({ apps: copy });
             edit(null);
+            window.scrollTo(0, 0);
           }}
         />
       ) : (
@@ -280,22 +318,30 @@ function App() {
             </div>
             <div className="grid">
               {results.slice(0, limit).map((item) => {
-                const app = apps[item.id];
-                const expired = item.deadline && item.deadline < data.today;
+                const app = applicationFor(item);
+                const expired = expiredOn(item);
                 return (
                   <article key={item.id}>
                     <div className="between">
                       <Type type={item.type} />
-                      <Save saved={!!saved[item.id]} toggle={() => toggle(item)} />
+                      <Save saved={!!bookmarkFor(item)} toggle={() => toggle(item)} />
                     </div>
                     <h2>
-                      <button onClick={() => (page === "Applications" ? edit(item.id) : open(item))}>
+                      <button
+                        onClick={() => {
+                          if (page !== "Applications") return open(item);
+                          edit(item.id);
+                          window.scrollTo(0, 0);
+                        }}
+                      >
                         {item.title}
                       </button>
                     </h2>
                     <p>{item.sponsor}</p>
                     {(app || expired) && (
-                      <small className="state">{expired ? "Past deadline" : app.status}</small>
+                      <small className="state">
+                        {[app?.status, expired && "Past deadline"].filter(Boolean).join(" · ")}
+                      </small>
                     )}
                     <Facts item={item} />
                   </article>
@@ -402,7 +448,7 @@ function App() {
               min="0"
               placeholder="Any amount"
               value={filter.minimum}
-              onChange={(e) => change({ minimum: e.target.value })}
+              onChange={(e) => change({ minimum: e.target.valueAsNumber < 0 ? "" : e.target.value })}
             />
           </label>
           <p>
@@ -433,7 +479,13 @@ function App() {
             onSubmit={(e) => {
               e.preventDefault();
               const item = Object.fromEntries(new FormData(e.target));
-              start({ ...item, id: crypto.randomUUID(), source: "manual" }, true);
+              start({
+                ...item,
+                title: item.title.trim(),
+                sponsor: item.sponsor.trim(),
+                id: crypto.randomUUID(),
+                source: "manual",
+              });
             }}
           >
             <p>
@@ -442,11 +494,11 @@ function App() {
             </p>
             <label>
               Opportunity title
-              <input required name="title" />
+              <input required name="title" pattern=".*\S.*" />
             </label>
             <label>
               Organization
-              <input required name="sponsor" />
+              <input required name="sponsor" pattern=".*\S.*" />
             </label>
             <label>
               Listing URL
@@ -482,12 +534,13 @@ function App() {
         <Notice
           key={view.id}
           item={view}
+          expiredOn={expiredOn}
           source={data.sources.find((s) => s.id === view.source)}
           profile={profile}
           close={close}
-          saved={!!saved[view.id]}
+          saved={!!bookmarkFor(view)}
           toggle={() => toggle(view)}
-          existing={!!apps[view.id]}
+          existing={!!applicationFor(view)}
           start={start}
         />
       )}
@@ -562,10 +615,12 @@ function Profile({ initial, close, save }) {
   );
 }
 
-function Notice({ item, source, profile, saved, toggle, close, start, existing }) {
-  const [details, set] = useState();
+function Notice({ item, source, profile, saved, toggle, close, start, existing, expiredOn }) {
+  const manual = item.source === "manual";
+  const [details, set] = useState(manual ? item : undefined);
   const [error, warn] = useState("");
   useEffect(() => {
+    if (manual) return;
     const controller = new AbortController();
     fetch("/api/detail?id=" + encodeURIComponent(item.id), { signal: controller.signal })
       .then(async (res) => {
@@ -577,10 +632,11 @@ function Notice({ item, source, profile, saved, toggle, close, start, existing }
           warn("Details unavailable. Paste the official requirements in the application workspace.");
       });
     return () => controller.abort();
-  }, [item.id]);
-  const full = { ...item, ...details };
+  }, [item.id, manual]);
+  const full = { ...item, ...details, detailDeadline: !item.deadline && !!details?.deadline };
+  const expired = expiredOn(full);
   const { conflict, matched } = fit(full, profile);
-  const fields = extract(full.instructions || "");
+  const fields = extract(full.instructions || "", manual);
   return (
     <Panel title="Opportunity details" close={close}>
       <div className="between">
@@ -594,12 +650,13 @@ function Notice({ item, source, profile, saved, toggle, close, start, existing }
           .join(" · ")}
       </p>
       <Facts item={full} />
+      {expired && (
+        <p className="alert">This round closed on {date(expired)}. Check the sponsor for a new round.</p>
+      )}
       {conflict && (
         <p className="alert">
-          Check applicant type.{" "}
-          {item.type === "Scholarship"
-            ? "This appears to be a student award."
-            : "The notice describes an institutional applicant, not a direct student application."}
+          You’re applying as an {profile.kind?.toLowerCase()}. This opportunity may require a different
+          applicant type. Check the sponsor’s eligibility criteria before applying.
         </p>
       )}
       {matched.length > 0 && (
@@ -620,10 +677,13 @@ function Notice({ item, source, profile, saved, toggle, close, start, existing }
         </>
       )}
       <ReadNotice item={full} />
+      {full.rawDeadline && !full.deadline && (
+        <p>The source lists {full.rawDeadline}, which may be a placeholder. Check the sponsor’s schedule.</p>
+      )}
       <div className="sticky between">
         <Link url={item.url}>View source</Link>
         <button
-          disabled={!existing && !error && !details}
+          disabled={!existing && (!!expired || (!error && !details))}
           className="btn primary"
           onClick={() => start(full)}
         >

@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { aliases, identity } from "./src/identity.js";
 
 export const interval = 6 * 60 * 60 * 1000;
 const retryInterval = 5 * 60 * 1000;
@@ -31,14 +32,6 @@ function validateRows(rows, source) {
     ids.add(row.id);
     return row.deadline ? { ...row, ...deadlineFields(row.deadline) } : row;
   });
-}
-
-// Merge NSF announcements with their Grants.gov listings by solicitation, not by
-// sponsor URL (some state agencies use one page for dozens of different grants).
-function identity(item) {
-  const nsf =
-    String(item.number).match(/^(?:NSF\s*)?(\d\d)-?(\d{3})$/i) ?? item.url.match(/\/nsf(\d\d)-?(\d{3})\//i);
-  return nsf && /NSF|National Science Foundation/i.test(item.sponsor) ? `nsf-${nsf[1]}-${nsf[2]}` : item.id;
 }
 
 export async function catalog(sources, directory) {
@@ -118,8 +111,7 @@ export async function catalog(sources, directory) {
           const other = preferred === item ? existing : item;
           rows.set(key, {
             ...preferred,
-            sourceIds: [preferred.source, other.source],
-            listingIds: [preferred.id, other.id],
+            ...aliases(preferred, other),
             posted: preferred.posted || other.posted,
             deadline: preferred.schedule ? preferred.deadline : preferred.deadline || other.deadline,
             rawDeadline: preferred.rawDeadline || other.rawDeadline,
@@ -128,13 +120,17 @@ export async function catalog(sources, directory) {
         }
       }
     }
-    const items = [...rows.values()].filter((x) => {
-      const expires = x.lastDeadline || x.deadline;
-      return !expires || expires >= today;
-    });
+    const items = [];
+    const expired = {};
+    // Expire only after merging: a federal close can be one of several rounds.
+    for (const item of rows.values()) {
+      const expires = item.lastDeadline || item.deadline;
+      if (!expires || expires >= today) items.push(item);
+      else for (const id of item.listingIds || [item.id]) expired[id] = expires;
+    }
     for (const source of status)
       source.count = items.filter((item) => item.source === source.id || item.sourceIds?.includes(source.id)).length;
-    return { items, sources: status, today };
+    return { items, expired, sources: status, today };
   }
   function detail(id) {
     for (const { source, rows, details } of states.values()) {
