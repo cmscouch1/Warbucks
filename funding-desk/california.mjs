@@ -1,14 +1,21 @@
+import { deadlineFields } from "./catalog.mjs";
+
 // California State Library, California Grants Portal Data (daily CKAN export).
 const resource = "111c8c88-21f6-453c-ae2c-b4785a0624f5";
-const date = (value) => value?.match(/^\d{4}-\d\d-\d\d/)?.[0] ?? null;
+function date(value) {
+  const iso = value?.match(/^\d{4}-\d\d-\d\d/)?.[0];
+  return iso && Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().startsWith(iso) ? iso : null;
+}
 
 export function californiaGrant(row) {
-  const amounts = row.EstAmounts?.match(/\$[\d,]+(?:\.\d+)?/g)?.map((x) => x.replace(/\.00$/, ""));
-  const award =
-    amounts?.length === 2 ? amounts.join(" – ") : amounts ? row.EstAmounts.replace(/\.00$/, "") : null;
+  const mixed = /\bloan\b/i.test(row.Type);
+  const range = row.EstAmounts?.match(/^(?:Between (\$[\d,]+(?:\.\d+)?) and )?(\$[\d,]+(?:\.\d+)?)$/i);
+  const amounts = range?.slice(1).filter(Boolean).map((x) => x.replace(/\.00$/, ""));
   const eligibility = [row.ApplicantType, row.ApplicantTypeNotes, row.Geography].filter(Boolean).join("\n");
   const instructions = [
     row.LOI === "Yes" && "Letter of intent required (LOI: Yes)",
+    mixed && `Funding type: ${row.Type}`,
+    row.MatchingFunds && `Matching funds: ${row.MatchingFunds}`,
     row.Description,
     row.MatchingFundsNotes,
     row.FundingMethodNotes,
@@ -26,10 +33,10 @@ export function californiaGrant(row) {
     number: row.GrantID,
     summary: row.Purpose,
     url: /^https?:\/\//.test(row.GrantURL) ? row.GrantURL : california.url,
-    deadline: date(row.ApplicationDeadline),
+    ...deadlineFields(date(row.ApplicationDeadline), row.ApplicationDeadline),
     posted: date(row.OpenDate),
-    award,
-    amount: amounts ? Number(amounts.at(-1).replace(/[$,]/g, "")) : null,
+    award: mixed ? "Grant / loan" : amounts?.join(" – ") ?? null,
+    amount: amounts && !mixed ? Number(amounts.at(-1).replace(/[$,]/g, "")) : null,
     detail: {
       summary: row.Purpose,
       instructions,
@@ -54,7 +61,7 @@ export const california = {
     const response = await fetch(url, { signal: AbortSignal.timeout(14000) });
     if (!response.ok) throw new Error(`State catalog HTTP ${response.status}`);
     const { result } = await response.json();
-    if (!result?.records?.length || result.records.length < result.total)
+    if (!result?.records?.length || !Number.isInteger(result.total) || result.records.length !== result.total)
       throw new Error("Incomplete state catalog");
     return result.records.filter((r) => /grant/i.test(r.Type) && r.Title && r.PortalID).map(californiaGrant);
   },

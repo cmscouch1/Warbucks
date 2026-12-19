@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { californiaGrant } from '../california.mjs';
 import { sources } from '../sources.mjs';
 
 const { grants, scholarshipamerica, nsf, ofa } = Object.fromEntries(sources.map(s => [s.id, s]));
@@ -155,4 +156,82 @@ test('a missing application section cannot silently become an empty detail', asy
   for (const source of [scholarshipamerica, nsf, ofa]) {
     await assert.rejects(source.detail({ url: source.url }), /Missing/);
   }
+});
+
+test('Grants.gov preserves rolling placeholders without advertising them as deadlines', async t => {
+  const dates = ['12/01/2076', '01/01/2099', '02/29/2027', '08/22/2044'];
+  mockFetch(t, { errorcode: 0, data: {
+    startRecord: 0, hitCount: dates.length,
+    oppHits: dates.map((closeDate, i) => ({
+      closeDate, id: String(i + 1), title: 'Research', agency: 'NSF', oppStatus: 'posted',
+    })),
+  } }, { errorcode: 0, data: { id: 1, synopsis: {
+    synopsisDesc: 'Robotics', responseDateStr: '2076-12-01-00-00-00', responseDateDesc: 'Proposals accepted anytime',
+  } } });
+  const rows = await grants.list();
+  assert.deepEqual(rows.map(row => row.deadline), [null, null, null, '2044-08-22']);
+  assert.equal(rows[0].rawDeadline, dates[0]);
+  const detail = await grants.detail(rows[0]);
+  assert.equal(detail.deadline, null);
+  assert.equal(detail.rawDeadline, '2076-12-01-00-00-00');
+  assert.match(detail.instructions, /accepted anytime/);
+});
+
+test('NSF indexes finite rounds for expiry, retaining conditional and recurring schedules', async t => {
+  const page = schedule => `<div class="solicitation">
+    <h2>Program</h2>${schedule}<h3><a id="prep"></a>Prepare</h3><p>Attach proposal.</p>
+  </div>`;
+  const url = 'https://www.nsf.gov/funding/opportunities/stem/nsf26-526/solicitation';
+  mockFetch(t, rss(url),
+    page('<p>Application Deadline(s):</p><p>October 19, 2026</p><blockquote>Science</blockquote><p>October 23, 2026</p>'),
+    page('<p>Preliminary Proposal Due Date(s) (required):</p><p>December 02, 2026</p><p>Full Proposal Deadline(s):</p><p>July 27, 2027</p><p>Every Other Year Thereafter</p>'),
+    page('<p>Full Proposal Deadline(s):</p><p>Proposals Accepted Anytime</p>'));
+  const [item] = await nsf.list();
+  assert.equal(item.deadline, null);
+  assert.equal(item.lastDeadline, '2026-10-23');
+  assert.match(item.schedule, /October 19/);
+  const recurring = await nsf.detail({ url });
+  assert.equal(recurring.deadline, null);
+  assert.ok(!recurring.lastDeadline);
+  assert.match(recurring.schedule, /Preliminary Proposal/);
+  const rolling = await nsf.detail({ url });
+  assert.equal(rolling.deadline, null);
+  assert.match(rolling.schedule, /Accepted Anytime/);
+});
+
+test('NSF detail outage keeps RSS listing and permits a later retry', async t => {
+  const url = 'https://www.nsf.gov/funding/opportunities/stem/nsf26-526/solicitation';
+  mockFetch(t, rss(url), new Response('', { status: 503 }), rss(url),
+    new Response('', { status: 503 }),
+    '<div class="solicitation"><h2>Program</h2><h3><a id="prep"></a>Prepare</h3><p>Reconnected.</p></div>');
+  const [item] = await nsf.list();
+  assert.equal(item.id, 'nsf:26-526');
+  const [restored] = await nsf.list([{ ...item, schedule: 'October 23, 2026', lastDeadline: '2026-10-23' }]);
+  assert.equal(restored.lastDeadline, '2026-10-23');
+  assert.match((await nsf.detail(restored)).instructions, /Reconnected/);
+});
+
+test('partial scholarship and grant pages cannot replace a complete catalog', async t => {
+  const page = (startRecord, hitCount) => ({ errorcode: 0, data: {
+    startRecord, hitCount, oppHits: [{ id: String(startRecord + 1), title: 'Research', agency: 'NSF', oppStatus: 'posted' }],
+  } });
+  mockFetch(t, page(0, 3), page(1, 2), `
+    <script>window.FWP_JSON = {"pager":{"page":1,"total_pages":1,"total_rows":2}};</script>
+    <div class="facetwp-template"><div class="mgpb-listing-item__content">
+      <a class="mgpb-listing-item__heading" href="/scholarship/first/">First</a>
+    </div></div>`);
+  await assert.rejects(grants.list(), /search results/);
+  await assert.rejects(scholarshipamerica.list(), /pagination/);
+});
+
+test('California retains matching requirements and does not present a mixed loan ceiling as grant cash', () => {
+  const row = californiaGrant({
+    PortalID: 1053, Title: 'Drinking Water', Type: 'Grant; Loan', MatchingFunds: '50%',
+    EstAmounts: 'Between $2,000,000.00 and $10,000,000.00', ApplicationDeadline: 'Ongoing',
+  });
+  assert.equal(row.amount, null);
+  assert.match(row.award, /loan/i);
+  assert.match(row.detail.instructions, /Matching funds: 50%/);
+  assert.match(row.detail.instructions, /\$10,000,000/);
+  assert.match(row.detail.instructions, /Grant; Loan/);
 });

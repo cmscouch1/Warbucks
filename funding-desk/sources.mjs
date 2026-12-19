@@ -1,4 +1,5 @@
 import { load } from 'cheerio';
+import { deadlineFields } from './catalog.mjs';
 
 const grantsApi = 'https://api.grants.gov/v1/api/';
 const scholarships = 'https://scholarshipamerica.org/students/browse-scholarships/';
@@ -63,11 +64,14 @@ function links(nodes, base) {
   return [...result.values()].slice(0, 20);
 }
 
+const datePattern = /\b(?:\d{4}-\d\d-\d\d|\d{1,2}\/\d{1,2}\/\d{4}|[A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9} \d{4})\b/g;
 function date(value) {
-  const match = value?.match(/\b(?:\d{4}-\d\d-\d\d|\d{1,2}\/\d{1,2}\/\d{4}|[A-Za-z]{3,9} \d{1,2},? \d{4}|\d{1,2} [A-Za-z]{3,9} \d{4})\b/);
-  if (!match) return null;
-  const parsed = Date.parse(`${match[0]} UTC`);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
+  const token = value?.match(datePattern)?.[0];
+  if (!token) return null;
+  const parsed = new Date(`${token} UTC`);
+  // Date.parse silently rolls February 29 on a non-leap year into March.
+  const day = token.split('/')[1] ?? token.split('-')[2] ?? token.match(/\b\d{1,2}\b/)?.[0];
+  return parsed.getUTCDate() === Number(day) ? parsed.toISOString().slice(0, 10) : null;
 }
 
 function scholarshipAward(label) {
@@ -91,11 +95,14 @@ const grants = {
   scope: 'Posted U.S. federal opportunities',
   async list() {
     const items = [];
+    let expected;
     for (;;) {
       const { oppHits, hitCount, startRecord } = await grantsData('search2', {
         oppStatuses: 'posted', rows: 1000, sortBy: 'openDate|desc', startRecordNum: items.length,
       });
+      expected ??= hitCount;
       if (!Array.isArray(oppHits) || !Number.isInteger(hitCount) || startRecord !== items.length ||
+          hitCount !== expected || items.length + oppHits.length > hitCount ||
           (!oppHits.length && hitCount !== 0) || hitCount > 100_000) {
         throw new Error('Unexpected Grants.gov search results');
       }
@@ -108,7 +115,7 @@ const grants = {
           title: plain(hit.title), sponsor: plain(hit.agency),
           type: /\bfellowships?\b/i.test(hit.title) ? 'Fellowship' : 'Grant',
           url: `https://www.grants.gov/search-results-detail/${hit.id}`,
-          deadline: date(hit.closeDate), posted: date(hit.openDate), amount: null, award: null,
+          ...deadlineFields(date(hit.closeDate), hit.closeDate), posted: date(hit.openDate), amount: null, award: null,
         });
       }
       if (items.length >= hitCount) return items;
@@ -134,7 +141,7 @@ const grants = {
       instructions: lines(plain(s.responseDateDesc), summary, eligibility),
       links: links($('a'), grants.url),
       ...(amount > 0 && Number.isFinite(amount) && { amount, award: `$${amount.toLocaleString('en-US')}` }),
-      ...(deadline && { deadline }),
+      ...(deadline && deadlineFields(deadline, s.responseDateStr)),
     };
   },
 };
@@ -144,6 +151,7 @@ const scholarshipAmerica = {
   scope: 'Open student scholarships',
   async list() {
     const items = [];
+    let expected;
     for (let page = 1; page <= 100; page++) {
       const url = `${scholarships}?_scholarship_status=open${page > 1 ? `&_paged=${page}` : ''}`;
       const html = await request(url, scholarships);
@@ -151,7 +159,9 @@ const scholarshipAmerica = {
       // Read the public FacetWP pagination metadata without executing page scripts.
       const pager = JSON.parse(html.match(/"pager"\s*:\s*(\{[^}]*\})/)?.[1] || '{}');
       const cards = $('.facetwp-template .mgpb-listing-item__content');
-      if (pager.page !== page || !Number.isInteger(pager.total_pages) || (!cards.length && pager.total_rows !== 0)) {
+      expected ??= pager.total_rows;
+      if (pager.page !== page || !Number.isInteger(pager.total_pages) || (!cards.length && pager.total_rows !== 0) ||
+          pager.total_rows !== expected || (page >= pager.total_pages && expected != null && items.length + cards.length !== expected)) {
         throw new Error('Unexpected Scholarship America results or pagination');
       }
       cards.each((_, node) => {
@@ -210,11 +220,24 @@ async function feed(url, parseItem) {
   return items;
 }
 
+function proposalSchedule(schedule) {
+  if (!/(?:Full Proposal|Application) Deadline|Submission Window Date/i.test(schedule)) return {};
+  // Tracks and submission windows are not interchangeable deadlines. Only use
+  // the final date to retire a notice when the entire schedule is finite.
+  const dates = (schedule.match(datePattern) || []).map(date);
+  const recurring = /anytime|rolling|annual|thereafter|each year|every year|continuous/i.test(schedule);
+  const finite = !recurring && dates.length && dates.every(Boolean) &&
+    dates.length === schedule.match(/\b20\d\d\b/g)?.length;
+  const lastDeadline = finite ? deadlineFields(dates.sort().at(-1)).deadline : null;
+  const single = dates.length === 1 && !/Preliminary Proposal|Letter of Intent|Submission Window/i.test(schedule);
+  return { schedule, lastDeadline, deadline: single ? lastDeadline : null };
+}
+
 const nsf = {
   id: 'nsf', name: 'National Science Foundation', url: nsfFeed,
   scope: 'Recent NSF solicitations',
-  async list() {
-    return feed(nsfFeed, item => {
+  async list(previous = []) {
+    const rows = await feed(nsfFeed, item => {
       const number = item.url.match(/\/nsf(\d+-\d+)\/solicitation\/?$/i)?.[1];
       if (!number) return null;
       return {
@@ -222,8 +245,22 @@ const nsf = {
         sponsor: 'National Science Foundation', type: /fellowship/i.test(item.title) ? 'Fellowship' : 'Grant',
       };
     });
+    // RSS contains no closing dates. Read the small recent feed in bounded
+    // batches; a failed notice remains usable and can be retried on open.
+    for (let i = 0; i < rows.length; i += 3) {
+      await Promise.all(rows.slice(i, i + 3).map(async item => {
+        const detail = await nsf.detail(item).catch(() => null);
+        // Don't revive a known expired listing if its page temporarily fails.
+        const notice = detail ?? previous.find(row => row.id === item.id && row.url === item.url);
+        if (!notice) return;
+        const { deadline, lastDeadline, schedule } = notice;
+        Object.assign(item, { detail, deadline: deadline ?? null, lastDeadline, schedule });
+      }));
+    }
+    return rows;
   },
   async detail(item) {
+    if (item.detail) return item.detail;
     const $ = load(await request(item.url, nsfFeed));
     const section = id => $(`.solicitation #${id}`).closest('h3').nextUntil('h3');
     const prep = section('prep');
@@ -231,15 +268,12 @@ const nsf = {
     if (!instructions) throw new Error('Missing NSF application instructions');
     const synopsis = section('summary').filter('p:contains("Synopsis of Program")').next();
     const schedule = text($('.solicitation').children().first().nextUntil('h3, nav').not('table'));
-    // Keep all tracks and preliminary deadlines in the notice; only expose a single unambiguous date.
-    const deadline = /(?:Full Proposal|Application) Deadline/i.test(schedule) &&
-      schedule.match(/\b20\d\d\b/g)?.length === 1 && date(schedule);
     return {
       summary: text(synopsis) || text(section('pgm_desc_txt')).slice(0, 3000),
       eligibility: text(section('elig')),
       instructions: lines(instructions, schedule, text(section('review')), text(section('awd_info'))),
       links: links(prep.find('a'), item.url),
-      ...(deadline && { deadline }),
+      ...proposalSchedule(schedule),
     };
   },
 };

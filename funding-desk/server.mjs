@@ -1,13 +1,14 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
-import { catalog, interval } from "./catalog.mjs";
+import { catalog } from "./catalog.mjs";
 import { sources } from "./sources.mjs";
 import { california } from "./california.mjs";
 
 const store = await catalog([...sources, california], ".cache");
 store.refresh();
-setInterval(() => store.refresh(true), interval).unref();
+// Each adapter has its own next check, including snapshots restored mid-cycle.
+setInterval(() => store.refresh(), 60_000).unref();
 let lastRefresh = 0;
 const contentTypes = {
   ".html": "text/html; charset=utf-8",
