@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { draftApplication } from "../drafting.mjs";
+
+const profile = {
+  name: "Ravi Patel",
+  goals: "I plan to teach chemistry.",
+  budget: "Materials: 250",
+};
+const app = {
+  item: {
+    title: "Science award",
+    sponsor: "Fund",
+    source: "manual",
+    instructions: "Full name\nDescribe your career goals\nOfficial transcript\nBudget",
+  },
+  fields: [
+    { label: "Full name", prompt: "Full name", kind: "entry", format: "txt" },
+    {
+      label: "Career goals",
+      prompt: "Describe your career goals",
+      kind: "document",
+      format: "docx",
+      maxWords: 80,
+    },
+    { label: "Transcript", prompt: "Official transcript", kind: "proof", format: "txt" },
+    { label: "Budget", prompt: "Budget", kind: "budget", format: "csv" },
+  ],
+};
+
+test("drafts stay tied to profile facts and never invent proof", async () => {
+  const result = await draftApplication(
+    { request: "Fill what you can", profile, app, focus: null },
+    async () => ({
+      message: "Drafted the supported fields.",
+      proposals: [
+        { index: 0, text: "Someone Else", evidence: ["name"], missing: "" },
+        { index: 1, text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" },
+        { index: 2, text: "Forged transcript", evidence: [], missing: "" },
+        { index: 3, text: "Made up,999", evidence: ["budget"], missing: "" },
+        { index: 1, text: "Duplicate", evidence: ["goals"] },
+        { index: 9, text: "Nope", evidence: [] },
+      ],
+    }),
+  );
+  assert.equal(result.proposals[0].text, "Ravi Patel");
+  assert.equal(result.proposals[1].text, "I plan to teach chemistry.");
+  assert.equal(result.proposals[2].kind, "proof");
+  assert.equal(result.proposals[2].text, "");
+  assert.match(result.proposals[3].text, /Materials/);
+  assert.equal(result.proposals.length, 4);
+});
+
+test("unsupported numbers and a focused revision cannot rewrite other fields", async () => {
+  const result = await draftApplication(
+    {
+      request: "Revise this answer",
+      profile,
+      app: {
+        ...app,
+        fields: app.fields.map((f, i) => (i === 1 ? { ...f, text: "I plan to teach chemistry." } : f)),
+      },
+      focus: 1,
+    },
+    async () => ({
+      proposals: [
+        { index: 0, text: "Ravi Patel", evidence: ["name"] },
+        { index: 1, text: "I won $9000 in 2019.", evidence: ["goals"], missing: "" },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    result.proposals.map((p) => p.index),
+    [1],
+  );
+  assert.equal(result.proposals[0].text, "");
+  assert.match(result.proposals[0].missing, /number/);
+});
+
+test("missing notice fields can be proposed without writing the application", async () => {
+  const result = await draftApplication(
+    { request: "What do I still need?", profile, app: { item: app.item, fields: [] }, focus: null },
+    async () => ({ message: "Detected prompts", proposals: [] }),
+  );
+  assert.ok(result.proposals.some((p) => p.label === "Full name" || p.prompt === "Full name"));
+  assert.ok(result.proposals.every((p) => p.index === null));
+});

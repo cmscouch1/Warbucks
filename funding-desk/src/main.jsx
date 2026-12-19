@@ -24,6 +24,7 @@ import { applicationListing, discover, filters, indexListings, toggleBookmark } 
 import { fit, profileFields, evidenceFields } from "./engine";
 import { extract } from "./requirements";
 import { Workspace } from "./Workspace";
+import { AssistantPanel } from "./Assistant";
 import { openDesk, storageKey } from "./desk";
 import { discard } from "./files";
 import "./style.css";
@@ -152,6 +153,7 @@ function App() {
         ? [...new Set(Object.values(saved).map((x) => currentFor(x) || x))]
         : applications.map((item) => applicationListing(item, currentFor(item)));
   const results = editing ? [] : discover(pool, filter, profile, data.today, data.sources);
+  const searchable = editing ? [] : discover(pool, { ...filter, q: "" }, profile, data.today, data.sources);
   const expiredOn = (item) => {
     const last = data.expired?.[item.id] || item.lastDeadline || item.deadline;
     return last && last < data.today ? last : null;
@@ -312,9 +314,14 @@ function App() {
                   </button>
                 )}
               </div>
-              <button className="text" onClick={() => open("add")}>
-                <Plus size={16} /> Add opportunity
-              </button>
+              <div className="actions">
+                <button className="text" onClick={() => open("assist")}>
+                  Ask
+                </button>
+                <button className="text" onClick={() => open("add")}>
+                  <Plus size={16} /> Add opportunity
+                </button>
+              </div>
             </div>
             <div className="grid">
               {results.slice(0, limit).map((item) => {
@@ -471,6 +478,15 @@ function App() {
             update({ profile });
             close();
           }}
+        />
+      )}
+      {panel === "assist" && (
+        <AssistantPanel
+          close={close}
+          scope={page}
+          listings={searchable}
+          profile={profile}
+          onOpen={(item) => open(item)}
         />
       )}
       {panel === "add" && (

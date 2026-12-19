@@ -16,6 +16,7 @@ import { applicationListing } from "./discovery";
 import { problem, suggest, wordCount, fit } from "./engine";
 import { extract, field, pdfFields } from "./requirements";
 import { attach, discard, download, packet, safe } from "./files";
+import { Assistant } from "./Assistant";
 
 function isReviewed(f) {
   if (f.reviewed !== true || !f.label.trim()) return false;
@@ -174,6 +175,14 @@ export function Workspace({
           </p>
         )
       )}
+      <Assistant
+        app={app}
+        focus={null}
+        profile={profile}
+        onApply={({ fields: next, first }) => {
+          if (update({ fields: next })) focusItem(first ?? 0);
+        }}
+      />
       <details className="notice">
         <summary>Review source & eligibility</summary>
         <ReadNotice item={item} />

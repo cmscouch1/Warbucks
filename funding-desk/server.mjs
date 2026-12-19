@@ -4,6 +4,7 @@ import { extname } from "node:path";
 import { catalog } from "./catalog.mjs";
 import { sources } from "./sources.mjs";
 import { california } from "./california.mjs";
+import { assistantRoute } from "./assistant.mjs";
 
 const store = await catalog([...sources, california], ".cache");
 store.refresh();
@@ -19,6 +20,7 @@ const contentTypes = {
   ".svg": "image/svg+xml",
 };
 const port = Number(process.env.PORT || 8790);
+const assist = assistantRoute(store);
 createServer(async (req, res) => {
   res.setHeader(
     "Content-Security-Policy",
@@ -33,6 +35,7 @@ createServer(async (req, res) => {
   }
   try {
     const { pathname, searchParams } = new URL(req.url, "http://localhost");
+    if (pathname === "/api/assist") return assist(req, res, json);
     if (req.method === "POST" && pathname === "/api/refresh" && req.headers["x-refresh"] === "catalog") {
       if (Date.now() - lastRefresh >= 60000) {
         lastRefresh = Date.now();

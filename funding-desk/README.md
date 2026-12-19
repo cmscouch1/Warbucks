@@ -11,6 +11,12 @@ npm start
 
 Open **http://localhost:8790**. `PORT` changes the port. The server binds to loopback; this isn't a multi-user service. `npm run build` rebuilds the client without restarting the server.
 
+## Model assistance
+
+The desk can send a plain-language request to an OpenAI-compatible chat model. By default it expects a local server at `http://127.0.0.1:11434/v1` with model `qwen2.5:3b`. Override with `WARBUCKS_MODEL_URL`, `WARBUCKS_MODEL`, and, for a remote HTTPS provider, `WARBUCKS_MODEL_KEY`.
+
+On Discover, Saved, or Applications, choose **Ask**. In an application, use **Prepare drafts**. The model sees the request, the relevant profile facts, and the current listings or notice. It does not receive attached files. Ask searches the current page and filters, not the keyword box, and reads notices before ranking. A topic that appears only in the full notice can still be found. Search results open the real listing. Drafts stay unreviewed until you select them. Missing facts stay blank. A sponsor notice that restricts AI writing blocks model drafting. A stronger JSON model can be selected with `WARBUCKS_MODEL` and `WARBUCKS_MODEL_URL`. The quality of ranking and narrative drafts follows that model.
+
 ## From discovery to a reviewed packet
 
 1. Open **Sources** to verify the last successful check for each database. Search the index by title, organization, summary, or ID. Filters for minimum award and deadline exclude unknown values. **Featured** rotates types, prioritizing listings with dates and amounts. A profile promotes keyword matches and direct scholarships for individuals. This is a relevance sort, not an eligibility determination.
