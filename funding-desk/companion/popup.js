@@ -1,4 +1,4 @@
-import { formFields, matching } from "./form.js";
+import { formFields, matching, promptLines } from "./form.js";
 
 const el = (id) => document.getElementById(id);
 const status = (message) => (el("notice").textContent = message);
@@ -12,7 +12,7 @@ async function openPage() {
   el("copy").disabled = !fields.length;
   el("copy").onclick = async () => {
     try {
-      await navigator.clipboard.writeText(fields.map((x) => `[Web:${x.limit}] ${x.label}`).join("\n"));
+      await navigator.clipboard.writeText(promptLines(fields));
       status("Paste into Add requirements in Warbucks.");
     } catch {
       status("Clipboard unavailable. Copy the prompts manually.");
