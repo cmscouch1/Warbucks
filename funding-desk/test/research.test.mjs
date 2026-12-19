@@ -246,6 +246,15 @@ test("this month is a deadline window, not a topic the notice must repeat", asyn
           type: "Scholarship",
           summary: "Awards for nursing students",
           source: "scholarshipamerica",
+          deadline: "2026-12-28",
+        },
+        {
+          id: "later",
+          title: "Later nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
           deadline: "2027-01-11",
         },
       ],
@@ -254,7 +263,7 @@ test("this month is a deadline window, not a topic the notice must repeat", asyn
     },
     async (_system, data) =>
       data.listings
-        ? { message: "stub", matches: [{ id: "nurse", reason: "Visionaries Fund supports nursing students." }] }
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
         : { terms: ["month"], type: "Scholarship", within: 7 },
     async () => null,
   );
@@ -262,6 +271,144 @@ test("this month is a deadline window, not a topic the notice must repeat", asyn
     result.matches.map((row) => row.id),
     ["nurse"],
   );
+});
+
+test("a stated day count is kept, and a shorthand amount is parsed", async () => {
+  const windowed = await research(
+    {
+      request: "nursing scholarships closing within 14 days",
+      profile: {},
+      items: [
+        {
+          id: "soon",
+          title: "Nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
+          deadline: "2026-12-22",
+        },
+        {
+          id: "later",
+          title: "Later nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
+          deadline: "2027-01-11",
+        },
+      ],
+      sources: [],
+      today: "2026-12-19",
+    },
+    async (_system, data) =>
+      data.listings
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { type: "Scholarship", within: 30 },
+    async () => null,
+  );
+  assert.deepEqual(
+    windowed.matches.map((row) => row.id),
+    ["soon"],
+  );
+  const capped = await research(
+    {
+      request: "nursing scholarships under $2k",
+      profile: {},
+      items: [
+        {
+          id: "small",
+          title: "Nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
+          amount: 1500,
+          award: "$1,500",
+          deadline: "2027-05-01",
+        },
+        {
+          id: "large",
+          title: "Large nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
+          amount: 5000,
+          award: "$5,000",
+          deadline: "2027-05-01",
+        },
+      ],
+      sources: [],
+      today: "2026-12-19",
+    },
+    async (_system, data) =>
+      data.listings
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { type: "Scholarship" },
+    async () => null,
+  );
+  assert.deepEqual(
+    capped.matches.map((row) => row.id),
+    ["small"],
+  );
+});
+
+test("invented award amounts are removed from the search message and reason", async () => {
+  const result = await research(
+    {
+      request: "nursing scholarships",
+      profile: {},
+      items: [
+        {
+          id: "nurse",
+          title: "Nursing award",
+          sponsor: "Fund",
+          type: "Scholarship",
+          summary: "Awards for nursing students",
+          source: "scholarshipamerica",
+          amount: 1500,
+          award: "$1,500",
+          deadline: "2027-05-01",
+        },
+      ],
+      sources: [],
+      today: "2026-12-19",
+    },
+    async (_system, data) =>
+      data.listings
+        ? {
+            message: "Guaranteed award of $99999.",
+            matches: [{ id: "nurse", reason: "Nursing award pays $99999." }],
+          }
+        : { type: "Scholarship" },
+    async () => null,
+  );
+  assert.equal(result.matches[0].id, "nurse");
+  assert.doesNotMatch(result.message, /99999|guarantee/i);
+  assert.doesNotMatch(result.matches[0].reason, /99999/);
+});
+
+test("a shortlist says how many matches it left out", async () => {
+  const many = Array.from({ length: 9 }, (_, index) => ({
+    id: `g${index}`,
+    title: `Community grant ${index}`,
+    sponsor: "Fund",
+    type: "Grant",
+    summary: "Community projects",
+    source: "manual",
+    deadline: "2027-05-01",
+  }));
+  const result = await research(
+    { request: "Find grants", profile: {}, items: many, sources: [], today: "2026-12-19" },
+    async (_system, data) =>
+      data.listings
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { type: "Grant" },
+    async () => null,
+  );
+  assert.equal(result.matches.length, 8);
+  assert.match(result.message, /8 of 9/);
 });
 
 test("a deadline window still lists matches when the model returns none", async () => {
@@ -476,6 +623,94 @@ test("weak modifiers and a stated deadline window do not widen the search", asyn
     ["chem"],
   );
   assert.equal(calls[1].listings.length, 1);
+});
+
+test("a statute title is not the grant topic", async () => {
+  const result = await research(
+    {
+      request: "climate grants",
+      profile: {},
+      items: [
+        {
+          id: "river",
+          title:
+            "The California Drought, Water, Parks, Climate, Coastal Protection and Outdoor Access for All Act of 2018 SMMC Grant Program – Prop 68 River",
+          sponsor: "Conservancy",
+          type: "Grant",
+          summary: "River community access",
+          source: "manual",
+          deadline: "2027-05-01",
+        },
+        {
+          id: "climate",
+          title: "Climate resilience grant",
+          sponsor: "Lab",
+          type: "Grant",
+          summary: "Climate adaptation",
+          source: "manual",
+          deadline: "2027-05-01",
+        },
+      ],
+      sources: [],
+      today: "2026-12-19",
+    },
+    async (_system, data) =>
+      data.listings
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { terms: ["climate"], type: "Grant" },
+    async () => null,
+  );
+  assert.deepEqual(
+    result.matches.map((row) => row.id),
+    ["climate"],
+  );
+});
+
+test("a funding bond name is not the grant topic", async () => {
+  const result = await research(
+    {
+      request: "climate grants closing within 30 days",
+      profile: {},
+      items: [
+        {
+          id: "bond",
+          title: "Invasive species grant",
+          sponsor: "CDFA",
+          type: "Grant",
+          summary: "Invasive species projects",
+          source: "ca",
+          deadline: "2027-01-08",
+        },
+        {
+          id: "climate",
+          title: "Coastal climate award",
+          sponsor: "Lab",
+          type: "Grant",
+          summary: "Climate adaptation",
+          source: "manual",
+          deadline: "2026-12-28",
+        },
+      ],
+      sources: [],
+      today: "2026-12-19",
+    },
+    async (_system, data) =>
+      data.listings
+        ? { message: "stub", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { terms: ["climate"], type: "Grant", within: 30 },
+    async (id) =>
+      id === "bond"
+        ? {
+            summary: "Invasive species projects",
+            eligibility: "Public agencies",
+            instructions: "Funding is available through the Climate Bond for Invasive Species Grants.",
+          }
+        : null,
+  );
+  assert.deepEqual(
+    result.matches.map((row) => row.id),
+    ["climate"],
+  );
 });
 
 test("a facility or budget mention is not a topic match", async () => {

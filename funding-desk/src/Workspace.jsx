@@ -177,7 +177,7 @@ export function Workspace({
       )}
       <Assistant
         app={app}
-        focus={null}
+        focus={index}
         profile={profile}
         onApply={({ fields: next, first }) => {
           if (update({ fields: next })) focusItem(first ?? 0);

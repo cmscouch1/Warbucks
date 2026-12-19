@@ -109,6 +109,89 @@ test("an invented narrative stays blank when the profile has no supporting sente
   assert.match(result.proposals[0].missing, /claim|facts/i);
 });
 
+test("a reversed career goal and a borrowed amount are rejected", async () => {
+  const result = await draftApplication(
+    {
+      request: "Revise only my career goals. Do not invent facts.",
+      profile: { ...profile, phone: "555-0100", goals: "I plan to teach chemistry after college." },
+      app: {
+        ...app,
+        fields: [
+          ...app.fields,
+          { label: "Phone", prompt: "Phone number", kind: "entry", format: "txt" },
+        ],
+      },
+      focus: 0,
+    },
+    async (_instruction, data) => {
+      assert.equal(data.field.label, "Career goals");
+      assert.equal(data.profile.phone, undefined);
+      assert.equal(data.profile.budget, undefined);
+      return {
+        text: "I do not plan to teach chemistry after college. I won $50.",
+        evidence: ["goals"],
+        missing: "",
+      };
+    },
+  );
+  assert.deepEqual(
+    result.proposals.map((proposal) => proposal.label),
+    ["Career goals"],
+  );
+  assert.equal(result.proposals[0].text, "I plan to teach chemistry after college.");
+  assert.doesNotMatch(result.proposals[0].text, /do not|\$50/i);
+});
+
+test("a whole-number check does not treat 50 as present inside 250", async () => {
+  const result = await draftApplication(
+    {
+      request: "Write the career goals",
+      profile,
+      app,
+      focus: 1,
+    },
+    async () => ({
+      text: "I won $50.",
+      evidence: ["goals"],
+      missing: "",
+    }),
+  );
+  assert.equal(result.proposals[0].text, "I plan to teach chemistry.");
+  assert.doesNotMatch(result.proposals[0].text, /50/);
+});
+
+test("a request that names part of a field label drafts only that field", async () => {
+  const result = await draftApplication(
+    {
+      request: "Revise only my career goals",
+      profile,
+      app: {
+        ...app,
+        fields: app.fields.map((field, index) =>
+          index === 1 ? { ...field, label: "Education and career goals" } : field,
+        ),
+      },
+      focus: 0,
+    },
+    async (_instruction, data) => {
+      assert.equal(data.field.label, "Education and career goals");
+      return { text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" };
+    },
+  );
+  assert.deepEqual(
+    result.proposals.map((proposal) => proposal.label),
+    ["Education and career goals"],
+  );
+});
+
+test("filling what you can still drafts every field when one field is selected", async () => {
+  const result = await draftApplication(
+    { request: "Fill what you can", profile, app, focus: 0 },
+    async () => ({ text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(result.proposals.length, 4);
+});
+
 test("missing notice fields can be proposed without writing the application", async () => {
   const result = await draftApplication(
     { request: "What do I still need?", profile, app: { item: app.item, fields: [] }, focus: null },

@@ -54,8 +54,11 @@ function planOf(raw, sources, today, request, profile) {
       : "");
   const askedAmount = /\$|\b\d[\d,]*\s*(?:dollars|usd)\b|\b(?:award|amount|at least|over|under)\b/i.test(request);
   const askedWindow = /\b(?:\d+\s*days?|week|month|quarter|deadline|due|closing)\b/i.test(request);
-  const statedAmount = /\$\s*([\d,]+(?:\.\d+)?)/.exec(request);
-  const statedMinimum = statedAmount ? Number(statedAmount[1].replace(/,/g, "")) : NaN;
+  const statedAmount = /\$\s*([\d,]+(?:\.\d+)?)\s*([kKmM])?\b|\b([\d,]+(?:\.\d+)?)\s*([kK])\b/.exec(request);
+  const statedMinimum = statedAmount
+    ? Number((statedAmount[1] || statedAmount[3]).replace(/,/g, "")) *
+      (/^[kK]$/.test(statedAmount[2] || statedAmount[4] || "") ? 1000 : /^[mM]$/.test(statedAmount[2] || "") ? 1_000_000 : 1)
+    : NaN;
   const exclusive = /\b(?:over|more than|above)\b/i.test(request);
   const ceiling = /\b(?:under|below|less than|at most|up to)\b/i.test(request);
   const minimum = Number.isFinite(statedMinimum) && !ceiling
@@ -66,18 +69,25 @@ function planOf(raw, sources, today, request, profile) {
   const maximum = Number.isFinite(statedMinimum) && ceiling
     ? statedMinimum - (/\b(?:under|below|less than)\b/i.test(request) ? 0.01 : 0)
     : "";
-  const statedDays = /\b(7|30|90)\s*days?\b/i.exec(request);
+  const statedDays = /\b(\d+)\s*days?\b/i.exec(request);
+  const monthEnd = (() => {
+    const start = Date.parse(`${today}T00:00:00Z`);
+    const end = Date.UTC(new Date(start).getUTCFullYear(), new Date(start).getUTCMonth() + 1, 0);
+    return Math.max(0, Math.round((end - start) / 86400000));
+  })();
   const statedWindow = statedDays
     ? Number(statedDays[1])
-    : /\bweek\b/i.test(request)
-      ? 7
-      : /\bmonth\b/i.test(request)
-        ? 30
-        : /\bquarter\b/i.test(request)
-          ? 90
-          : null;
+    : /\bthis month\b/i.test(request)
+      ? monthEnd
+      : /\bweek\b/i.test(request)
+        ? 7
+        : /\bmonth\b/i.test(request)
+          ? 30
+          : /\bquarter\b/i.test(request)
+            ? 90
+            : null;
   const withinDays = statedWindow ?? Number(plan.within);
-  const within = askedWindow && [7, 30, 90].includes(withinDays) ? withinDays : "";
+  const within = askedWindow && Number.isInteger(withinDays) && withinDays >= 0 && withinDays <= 366 ? withinDays : "";
   const sort = ["deadline", "amount", "recent", "featured"].includes(plan.sort) ? plan.sort : "featured";
   const sourceWords = new Set(
     sources
@@ -152,6 +162,18 @@ function mentions(term, tokens, text = "") {
   );
 }
 
+function authorityText(text) {
+  return String(text || "")
+    .replace(/the california drought, water, parks, climate, coastal protection and outdoor access for all(?: act of 2018)?/gi, " ")
+    .replace(/\b(?:[\w-]+\s+){0,4}bond\b/gi, " ");
+}
+
+function authorityOnly(term, text) {
+  if (!mentions(term, words(text), text)) return false;
+  const stripped = authorityText(text);
+  return !mentions(term, words(stripped), stripped);
+}
+
 function linesOf(text) {
   return String(text || "").split(/\n+|(?<=[.!?])\s+/);
 }
@@ -173,7 +195,7 @@ function topical(text) {
 function careerMention(term, text) {
   const teaching = ["teach", "teaching", "teacher", "teachers"].includes(term) || (aliases.teaching || []).includes(term);
   return linesOf(text).some((line) => {
-    if (!mentions(term, words(line), line) || incidental(line)) return false;
+    if (!mentions(term, words(line), line) || incidental(line) || authorityOnly(term, line)) return false;
     const fieldLine = /\b(?:major|majors|degree|study|studying|pursuing|eligible)\b/i.test(`${line} ${text}`);
     if (words(line).length <= 3 && !fieldLine) return false;
     if (words(line).length <= 6 && !fieldLine) return false;
@@ -192,10 +214,10 @@ function overlap(item, terms, detail) {
   const summary = topical(`${item.summary || ""} ${detail?.summary || ""}`);
   const body = topical(`${detail?.eligibility || ""} ${detail?.instructions || ""}`);
   return terms.reduce((n, term) => {
-    const titleHit = mentions(term, words(item.title), item.title);
+    const titleHit = mentions(term, words(item.title), item.title) && !authorityOnly(term, item.title);
     const summaryHit = teaching(term)
       ? careerMention(term, summary)
-      : mentions(term, words(`${head} ${summary}`), `${head} ${summary}`);
+      : mentions(term, words(`${head} ${summary}`), `${head} ${summary}`) && !authorityOnly(term, `${head} ${summary}`);
     return n + (titleHit || summaryHit || careerMention(term, body) ? 1 : 0);
   }, 0);
 }
@@ -235,6 +257,24 @@ function factual(item, detail) {
     .filter(Boolean)
     .join(". ")
     .slice(0, 400);
+}
+
+const claimNumbers = (text) => String(text || "").replace(/,/g, "").match(/\d+(?:\.\d+)?/g) || [];
+
+function listingFacts(item, detail) {
+  return [item.title, item.sponsor, item.award, item.amount, item.deadline, item.schedule, detail?.summary, detail?.eligibility, detail?.instructions]
+    .filter((value) => value != null && value !== "")
+    .join("\n");
+}
+
+function groundedClaim(text, facts) {
+  const allowed = new Set(claimNumbers(facts));
+  return claimNumbers(text).every((number) => allowed.has(number)) && !/\b(?:align\w*|eligible|qualify|qualified|fits?|guarantee\w*)\b/i.test(text);
+}
+
+function groundedMessage(text, facts) {
+  const allowed = new Set(claimNumbers(facts));
+  return claimNumbers(text).every((number) => allowed.has(number)) && !/\b(?:eligible|qualify|qualified|guarantee\w*)\b/i.test(text);
 }
 
 function checked(raw, allowed) {
@@ -319,14 +359,14 @@ export async function research({ request, profile, items, sources = [], today },
       .filter((row) => overlap(row.item, plan.admit) > 0)
       .sort((a, b) => b.score - a.score || overlap(b.item, plan.admit) - overlap(a.item, plan.admit))
       .map((row) => row.item);
-    const indexHits = indexed.filter((item) => satisfied(item, plan)).slice(0, 8);
+    const indexHits = indexed.filter((item) => satisfied(item, plan));
     const partial = indexed.filter((item) => !indexHits.includes(item)).slice(0, 8);
     await readDetails([...indexHits, ...partial], detail, details);
     const noticed = [...indexHits, ...partial].filter((item) => satisfied(item, plan, details.get(item.id)));
     const seen = new Set([...indexHits, ...partial].map((item) => item.id));
     const extra = pool
       .filter((item) => !seen.has(item.id))
-      .slice(0, pool.length <= 80 ? pool.length : noticed.length < 4 ? 24 : 0);
+      .slice(0, pool.length <= 80 ? pool.length : noticed.length < 8 ? 80 : 0);
     if (extra.length) {
       await readDetails(extra, detail, details);
       for (const item of extra) {
@@ -335,7 +375,7 @@ export async function research({ request, profile, items, sources = [], today },
     }
     ranked = noticed;
   } else {
-    ranked = pool.slice(0, 12);
+    ranked = pool;
     await readDetails(ranked.slice(0, 8), detail, details);
   }
   if (!ranked.length)
@@ -343,6 +383,7 @@ export async function research({ request, profile, items, sources = [], today },
       message: "No listings in this view match that request. Clear filters or try a broader search.",
       matches: [],
     };
+  const matched = ranked.length;
   ranked = ranked.slice(0, 8);
   const records = ranked.map((item) => ({
     id: item.id,
@@ -378,7 +419,7 @@ export async function research({ request, profile, items, sources = [], today },
       ].filter((term, index, all) => all.indexOf(term) === index && match.reason.toLowerCase().includes(term));
       const supported =
         claimed.length > 0 && claimed.every((term) => overlap(item, [term], loaded) > 0);
-      const judged = /\b(?:align\w*|eligible|qualify|qualified|fits?)\b/i.test(match.reason);
+      const judged = !groundedClaim(match.reason, listingFacts(item, loaded));
       return supported && !judged ? match : { id: match.id, reason: factual(item, loaded) };
     });
     const seen = new Set(matches.map((match) => match.id));
@@ -386,8 +427,16 @@ export async function research({ request, profile, items, sources = [], today },
       if (seen.has(item.id) || matches.length === 8) continue;
       matches.push({ id: item.id, reason: factual(item, details.get(item.id)) });
     }
+    const shown = matched > matches.length ? `Showing ${matches.length} of ${matched} matching listings.` : `Showing ${matches.length} listings from the current view.`;
     return {
-      message: result.message || `Showing ${matches.length} listings from the current view.`,
+      message:
+        result.message &&
+        groundedMessage(
+          result.message,
+          ranked.map((item) => listingFacts(item, details.get(item.id))).join("\n"),
+        )
+          ? result.message
+          : shown,
       matches,
     };
   }
@@ -395,7 +444,9 @@ export async function research({ request, profile, items, sources = [], today },
     return {
       message: plan.admit.length
         ? "These listings mention the request in the notice. Open each one and check eligibility with the sponsor."
-        : `Showing ${Math.min(ranked.length, 8)} listings from the current view.`,
+        : matched > Math.min(ranked.length, 8)
+          ? `Showing ${Math.min(ranked.length, 8)} of ${matched} matching listings.`
+          : `Showing ${Math.min(ranked.length, 8)} listings from the current view.`,
       matches: ranked.slice(0, 8).map((item) => ({ id: item.id, reason: factual(item, details.get(item.id)) })),
     };
   return {
