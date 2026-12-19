@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Warbucks</title>
+  <style>
+    body {
+      width: 330px;
+      margin: 18px;
+      font: 14px/1.45 system-ui;
+      color: #173e32;
+    }
+    h1 {
+      font: 600 24px Georgia;
+      margin: 0;
+    }
+    p {
+      overflow-wrap: anywhere;
+    }
+    button,
+    textarea {
+      border: 1px solid #cdd9d1;
+      border-radius: 8px;
+      padding: 10px;
+      width: 100%;
+      box-sizing: border-box;
+      font: inherit;
+    }
+    button {
+      background: #165845;
+      color: white;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    textarea {
+      margin: 12px 0 6px;
+    }
+    label {
+      display: block;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      padding: 9px 0;
+      border-top: 1px solid #dde5dd;
+    }
+  </style>
+  <h1>Warbucks</h1>
+  <p id="site"></p>
+  <button id="copy" disabled>Copy blank prompts</button>
+  <textarea
+    id="answers"
+    rows="3"
+    aria-label="Reviewed answers"
+    placeholder="Paste reviewed answers from Warbucks…"
+  ></textarea>
+  <p id="notice" role="status"></p>
+  <div id="preview"></div>
+  <button id="apply" disabled>Fill selected fields</button>
+  <p>
+    Only select answers you want to share with this site. It may save changes immediately. Review before
+    submitting.
+  </p>
+  <script type="module" src="popup.js"></script>
+</html>
