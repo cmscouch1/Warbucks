@@ -1,4 +1,8 @@
-# Head Unit Respring
+# Warbucks
+
+The [funding desk](funding-desk/README.md) is a standalone grant and scholarship dashboard. Run `cd funding-desk && npm ci && npm start` with Node 22.12+ and open http://localhost:8790.
+
+## Head Unit Respring
 
 Single-purpose Android app for car head units: one large **Respring** toggle that restarts System UI (and falls back to a soft framework restart) so a frozen head-unit screen recovers.
 
