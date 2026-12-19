@@ -1,4 +1,8 @@
-import { PDFDocument, PDFName, PDFSignature, PDFTextField, rgb } from 'pdf-lib'
+import {
+  AnnotationFlags, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFSignature, PDFTextField,
+  adjustDimsForRotation, defaultTextFieldAppearanceProvider, layoutCombedText,
+  layoutMultilineText, layoutSinglelineText, rgb,
+} from 'pdf-lib'
 
 const loadFontkit = () => import('@pdf-lib/fontkit')
 const loadWord = () => import('docx')
@@ -26,6 +30,20 @@ async function embedFont(pdf, url, text) {
   return font
 }
 
+function visible(widget, crop) {
+  if (!crop || !widget.dict.has(PDFName.of('Rect'))) return false
+  const { x, y, width, height } = widget.getRectangle()
+  return width > 0 && height > 0 && !widget.hasFlag(AnnotationFlags.Hidden | AnnotationFlags.NoView) &&
+    x < crop.x + crop.width && x + width > crop.x &&
+    y < crop.y + crop.height && y + height > crop.y
+}
+
+function characterLimit(field) {
+  // pdf-lib.getMaxLength() only looks at the terminal dictionary.
+  const limit = field.acroField.getInheritableAttribute(PDFName.of('MaxLen'))
+  return field.doc.context.lookupMaybe(limit, PDFNumber)?.asNumber()
+}
+
 async function openForm(bytes) {
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw new Error('Choose a PDF file.')
   let pdf
@@ -42,47 +60,140 @@ async function openForm(bytes) {
   if (fields.some(field => field instanceof PDFSignature && field.acroField.V())) {
     throw new Error('This PDF is signed. Choose an unsigned copy.')
   }
+  const onPage = new Map()
+  for (const page of pdf.getPages()) {
+    const crop = page.getCropBox()
+    for (const ref of page.node.Annots()?.asArray() ?? []) onPage.set(pdf.context.lookup(ref), crop)
+  }
+  const isVisible = widget => visible(widget, onPage.get(widget.dict))
   const editable = fields.filter(field =>
     field instanceof PDFTextField && !field.isReadOnly() && !field.isPassword() &&
     !field.isFileSelector() && !field.isRichFormatted() &&
     (!field.acroField.V() || field.getText() === '') &&
-    !/signature/i.test(field.getName())
+    field.getName().trim() && !/signature/i.test(field.getName()) &&
+    field.acroField.getWidgets().some(isVisible)
   )
-  return { pdf, editable }
+  const counts = new Map()
+  for (const field of fields) {
+    const name = field.getName()
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  const duplicate = editable.find(field => counts.get(field.getName()) > 1)
+  if (duplicate) {
+    throw new Error(`Duplicate PDF field “${duplicate.getName()}”. Use a form with unique names.`)
+  }
+  return { pdf, editable, isVisible }
 }
 
 export async function readForm(bytes) {
   const { editable } = await openForm(bytes)
   return editable.map(field => {
     const label = field.getName()
-    const maxChars = field.getMaxLength()
+    const maxChars = characterLimit(field)
     return maxChars === undefined ? { label } : { label, maxChars }
   })
 }
 
-export async function fillForm(bytes, values) {
+function fitsWidget(field, font, bounds, fontSize) {
+  const options = { font, fontSize, bounds, alignment: field.getAlignment() }
+  const text = field.getText()
+  if (field.isMultiline()) {
+    const layout = layoutMultilineText(text, options)
+    return layout.lines.length * layout.lineHeight <= bounds.height &&
+      layout.lines.every(line => line.width <= bounds.width)
+  }
+  if (field.isCombed()) {
+    const cellCount = field.getMaxLength()
+    const { cells } = layoutCombedText(text, { ...options, cellCount })
+    return cells.every(cell => cell.width <= bounds.width / cellCount && cell.height <= bounds.height)
+  }
+  const { line } = layoutSinglelineText(text, options)
+  return line.width <= bounds.width && line.height <= bounds.height
+}
+
+// pdf-lib clips overflow in the appearance even when the full value is in /V.
+// Preserve the requested size when it fits, otherwise shrink to a readable size.
+function checkedAppearance(field, widget, font) {
+  const rotation = widget.getAppearanceCharacteristics()?.getRotation()
+  const dims = adjustDimsForRotation(widget.getRectangle(), rotation)
+  const inset = (widget.getBorderStyle()?.getWidth() ?? 0) + (field.isCombed() ? 0 : 1)
+  const bounds = { x: 0, y: 0, width: dims.width - inset * 2, height: dims.height - inset * 2 }
+  const style = widget.getDefaultAppearance() ?? ''
+  const sizeOf = s => s?.match(/([\d.]+)\s+Tf/)?.[1]
+  let size = Number(sizeOf(style) ?? sizeOf(field.acroField.getDefaultAppearance())) || 12
+  if (!fitsWidget(field, font, bounds, size)) {
+    let low = 6, high = Math.floor(size)
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      if (fitsWidget(field, font, bounds, mid)) low = mid + 1
+      else high = mid - 1
+    }
+    if (high < 6) throw new Error(`Answer does not fit PDF field “${field.getName()}”. Shorten it or fill it manually.`)
+    size = high
+  }
+  // Override only this appearance, not the sponsor's editing font or other widgets.
+  const da = PDFName.of('DA')
+  const original = widget.dict.get(da)
+  widget.setDefaultAppearance(`${style}\n/${font.name} ${size} Tf`)
+  const appearance = defaultTextFieldAppearanceProvider(field, widget, font)
+  if (original) widget.dict.set(da, original)
+  else widget.dict.delete(da)
+  return appearance
+}
+
+function updateVisibleAppearances(field, font, isVisible) {
+  // pdf-lib refreshes every child, including detached widgets without a
+  // rectangle. Limit this pass to displayed copies, preserving the original tree.
+  const key = PDFName.of('Kids')
+  const original = field.acroField.dict.get(key)
+  if (original) {
+    const widgets = field.acroField.getWidgets()
+    field.acroField.setKids(field.acroField.Kids().asArray().filter((_, i) => isVisible(widgets[i])))
+  }
+  try {
+    field.updateAppearances(font, checkedAppearance)
+  } finally {
+    if (original) field.acroField.dict.set(key, original)
+  }
+}
+
+export async function fillForm(bytes, values, { requireAll = false } = {}) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) {
     throw new Error('Provide answers keyed by PDF field name.')
   }
-  const { pdf, editable } = await openForm(bytes)
+  const { pdf, editable, isVisible } = await openForm(bytes)
+  const byName = new Map(editable.map(field => [field.getName(), field]))
   const updates = []
-  for (const field of editable) {
-    const label = field.getName()
-    if (!Object.hasOwn(values, label)) continue
-    const value = values[label]
+  for (const [label, value] of Object.entries(values)) {
+    const field = byName.get(label)
+    if (!field) {
+      if (requireAll) throw new Error(`PDF field “${label}” is missing, filled or not editable.`)
+      continue
+    }
     if (typeof value !== 'string') throw new Error(`Expected text for “${label}”.`)
-    if (!value.trim()) continue
-    const limit = field.getMaxLength()
+    if (!value.trim()) {
+      if (requireAll) throw new Error(`Missing answer for PDF field “${label}”.`)
+      continue
+    }
+    if (!field.isMultiline() && /[\r\n]/.test(value)) {
+      throw new Error(`PDF field “${label}” requires a single line.`)
+    }
+    const limit = characterLimit(field)
     if (limit !== undefined && value.length > limit) {
       throw new Error(`“${label}” exceeds its ${limit} character limit.`)
     }
+    if (field.isCombed() && !field.getMaxLength() && limit) field.setMaxLength(limit)
     updates.push([field, value])
   }
   if (!updates.length) return bytes.slice()
   const font = await embedFont(pdf, regular, updates.map(([, value]) => value).join(''))
   for (const [field, value] of updates) {
-    field.setText(value)
-    field.updateAppearances(font)
+    // pdf-lib lays out CR and LF as separate breaks. Keep the exact reviewed
+    // value in /V but render a Windows line ending as just one line break.
+    const rendered = value.replaceAll('\r\n', '\n')
+    field.setText(rendered)
+    updateVisibleAppearances(field, font, isVisible)
+    if (rendered !== value) field.acroField.setValue(PDFHexString.fromText(value))
   }
   return pdf.save({ updateFieldAppearances: false })
 }
