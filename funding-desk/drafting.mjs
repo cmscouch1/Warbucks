@@ -1,4 +1,4 @@
-import { budget, keyFor, problem, profileFields, evidenceFields } from "./src/engine.js";
+import { budget, keyFor, problem, profileFields, evidenceFields, suggest } from "./src/engine.js";
 import { extract, field } from "./src/requirements.js";
 
 const kinds = new Set(["entry", "document", "budget", "proof"]);
@@ -23,6 +23,24 @@ function supported(text, sources) {
   return numbers(text).every((n) => haystack.includes(n));
 }
 
+const proseStop = new Set(
+  "about after again being could every first other should their there these those through under where which while would".split(" "),
+);
+
+function proseSupported(text, sources) {
+  const allowed = new Set(
+    String(sources || "")
+      .toLowerCase()
+      .match(/[a-z0-9]{3,}/g) || [],
+  );
+  return (String(text || "").toLowerCase().match(/[a-z0-9]{5,}/g) || []).every(
+    (word) =>
+      proseStop.has(word) ||
+      allowed.has(word) ||
+      [...allowed].some((item) => item.length > 4 && (item.startsWith(word) || word.startsWith(item))),
+  );
+}
+
 function constraints(label, prompt, kind, existing) {
   const base = existing ? { ...existing } : field(label, prompt, kind);
   return {
@@ -41,7 +59,9 @@ function constraints(label, prompt, kind, existing) {
   };
 }
 
-function proposal(raw, fields, profile, request) {
+const evidenceLabel = Object.fromEntries(Object.entries(evidenceFields).map(([key, label]) => [label, key]));
+
+function proposal(raw, fields, profile, request, item) {
   if (!raw || typeof raw !== "object") return null;
   const index = raw.index === null || raw.index === undefined ? null : raw.index;
   if (index !== null && (!Number.isInteger(index) || index < 0 || index >= fields.length)) return null;
@@ -100,9 +120,30 @@ function proposal(raw, fields, profile, request) {
     evidence.includes("request") ? request : "",
     evidence.includes("draft") ? existing?.text || "" : "",
   );
-  if (text && !supported(text, sources + "\n" + sourceText(profile, request, existing?.text))) {
+  const facts = sources + "\n" + sourceText(profile, request, existing?.text);
+  if (text && !supported(text, facts)) {
     text = "";
     missing = missing || "The draft used a number that is not in your profile, request, or current answer.";
+  }
+  if (text && !proseSupported(text, facts)) {
+    text = "";
+    missing = missing || "The draft added a claim that is not in your profile, request, or current answer.";
+  }
+  if (!text && meta.kind !== "proof" && meta.kind !== "budget") {
+    const current = String(existing?.text || "").trim();
+    const fallback =
+      current && supported(current, facts) && proseSupported(current, facts) && !problem(meta, current)
+        ? { text: current, sources: [] }
+        : suggest(meta, profile, item || {});
+    if (fallback.text && supported(fallback.text, facts) && proseSupported(fallback.text, facts) && !problem(meta, fallback.text)) {
+      text = fallback.text;
+      missing = "";
+      for (const label of fallback.sources) {
+        const key = evidenceLabel[label];
+        if (key && !evidence.includes(key)) evidence.push(key);
+      }
+      if (!evidence.length && current) evidence.push("draft");
+    }
   }
   if (text && !evidence.length) {
     missing = missing || "Name the profile facts this answer uses, or add the missing details.";
@@ -151,7 +192,7 @@ export async function draftApplication({ request, profile, app, focus }, ask) {
     const base = { index, label: current.label, prompt: current.prompt, kind: current.kind, format: current.format };
     const mapped = keyFor(current.prompt) || keyFor(current.label);
     if (current.kind === "proof" || current.kind === "budget" || (mapped && profile[mapped])) {
-      const next = proposal({ ...base, text: "", evidence: [], missing: "" }, asNew ? [] : fields, profile, request);
+      const next = proposal({ ...base, text: "", evidence: [], missing: "" }, asNew ? [] : fields, profile, request, app.item);
       if (next) proposals.push(next);
       continue;
     }
@@ -175,6 +216,7 @@ export async function draftApplication({ request, profile, app, focus }, ask) {
       asNew ? [] : fields,
       profile,
       request,
+      app.item,
     );
     if (next) proposals.push(next);
   }

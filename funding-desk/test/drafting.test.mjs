@@ -73,8 +73,40 @@ test("unsupported numbers and a focused revision cannot rewrite other fields", a
     result.proposals.map((p) => p.index),
     [1],
   );
+  assert.equal(result.proposals[0].text, "I plan to teach chemistry.");
+  assert.doesNotMatch(result.proposals[0].text, /9000|2019/);
+});
+
+test("a narrative cannot add a claim the profile does not support", async () => {
+  const result = await draftApplication(
+    { request: "Write the career goals", profile, app, focus: 1 },
+    async () => ({
+      text: "I plan to teach chemistry and make a positive impact on student lives.",
+      evidence: ["goals"],
+      missing: "",
+    }),
+  );
+  assert.equal(result.proposals[0].text, "I plan to teach chemistry.");
+  assert.deepEqual(result.proposals[0].evidence, ["goals"]);
+  assert.equal(result.proposals[0].missing, "");
+});
+
+test("an invented narrative stays blank when the profile has no supporting sentence", async () => {
+  const result = await draftApplication(
+    {
+      request: "Write the career goals",
+      profile: { name: "Ravi Patel" },
+      app,
+      focus: 1,
+    },
+    async () => ({
+      text: "I plan to teach chemistry and make a positive impact on student lives.",
+      evidence: ["goals"],
+      missing: "",
+    }),
+  );
   assert.equal(result.proposals[0].text, "");
-  assert.match(result.proposals[0].missing, /number/);
+  assert.match(result.proposals[0].missing, /claim|facts/i);
 });
 
 test("missing notice fields can be proposed without writing the application", async () => {
