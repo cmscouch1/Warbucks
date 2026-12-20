@@ -78,7 +78,7 @@ test("research keeps only real ids and stated constraints", async () => {
   );
   assert.equal(calls.length, 2);
   assert.deepEqual(result.matches, [{ id: "a", reason: "NSF robotics research, award $50,000." }]);
-  assert.match(result.message, /robotics/i);
+  assert.doesNotMatch(result.message, /fits/i);
   assert.equal(calls[1].data.listings[0].id, "a");
   assert.ok(calls[1].data.listings.every((row) => row.id !== "b"));
 });
@@ -1074,5 +1074,210 @@ test("California names the state source, and profile interests may match either 
   assert.deepEqual(
     interests.matches.map((row) => row.id).sort(),
     ["chem", "teach"],
+  );
+});
+
+const award = (id, amount, extra = {}) => ({
+  id,
+  title: `${id} scholarship`,
+  sponsor: "Fund",
+  type: "Scholarship",
+  summary: "General award",
+  source: "manual",
+  amount,
+  award: `$${amount.toLocaleString("en-US")}`,
+  deadline: "2027-05-01",
+  ...extra,
+});
+
+const rank = async (_system, data) =>
+  data.listings
+    ? { message: "Here are the matching listings.", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+    : {};
+
+test("stated award limits keep ceilings, floors, ranges and spelled amounts", async () => {
+  const items = [award("low", 1000), award("mid", 4000), award("edge", 5000), award("high", 8000), award("huge", 5_000_000)];
+  const search = (request) =>
+    research({ request, profile: {}, items, sources: [], today: "2026-12-20" }, rank, async () => null);
+  assert.deepEqual((await search("scholarships no more than $5,000")).matches.map((row) => row.id).sort(), ["edge", "low", "mid"]);
+  assert.deepEqual((await search("scholarships not under $5,000")).matches.map((row) => row.id).sort(), ["edge", "high", "huge"]);
+  assert.deepEqual((await search("scholarships maximum $5,000")).matches.map((row) => row.id).sort(), ["edge", "low", "mid"]);
+  assert.deepEqual((await search("scholarships $5,000 or less")).matches.map((row) => row.id).sort(), ["edge", "low", "mid"]);
+  assert.deepEqual((await search("scholarships between $3,000 and $5,000")).matches.map((row) => row.id).sort(), ["edge", "mid"]);
+  assert.deepEqual((await search("scholarships no less than $5,000")).matches.map((row) => row.id).sort(), ["edge", "high", "huge"]);
+  assert.deepEqual((await search("scholarships at least 5000 dollars")).matches.map((row) => row.id).sort(), ["edge", "high", "huge"]);
+  assert.deepEqual((await search("scholarships under $5 million")).matches.map((row) => row.id).sort(), ["edge", "high", "low", "mid"]);
+});
+
+test("stated deadline windows include weeks, months, named days and later dates", async () => {
+  const items = [
+    award("today", 1000, { deadline: "2026-12-20", title: "Campus award" }),
+    award("tomorrow", 1000, { deadline: "2026-12-21", title: "Studio award" }),
+    award("soon", 1000, { deadline: "2026-12-28", title: "Field award" }),
+    award("january", 1000, { deadline: "2027-01-25", title: "Lab award" }),
+    award("later", 1000, { deadline: "2027-02-20", title: "Clinic award" }),
+  ];
+  const search = (request) =>
+    research({ request, profile: {}, items, sources: [], today: "2026-12-20" }, rank, async () => null);
+  assert.deepEqual((await search("scholarships due tomorrow")).matches.map((row) => row.id), ["tomorrow"]);
+  assert.deepEqual((await search("scholarships due in 2 weeks")).matches.map((row) => row.id).sort(), ["soon", "today", "tomorrow"]);
+  assert.deepEqual((await search("scholarships due next month")).matches.map((row) => row.id), ["january"]);
+  assert.deepEqual((await search("scholarships due in January")).matches.map((row) => row.id), ["january"]);
+  assert.deepEqual((await search("scholarships closing in more than 30 days")).matches.map((row) => row.id).sort(), ["january", "later"]);
+});
+
+test("negation, type unions and source unions keep the requester's limits", async () => {
+  const items = [
+    { id: "climate", title: "Climate grant", sponsor: "Fund", type: "Grant", summary: "Climate research", source: "nsf", deadline: "2027-05-01" },
+    { id: "housing", title: "Housing grant", sponsor: "Fund", type: "Grant", summary: "Housing assistance", source: "ca", deadline: "2027-05-01" },
+    { id: "fellow", title: "Housing fellowship", sponsor: "Fund", type: "Fellowship", summary: "Housing study", source: "ca", deadline: "2027-05-01" },
+    { id: "aid", title: "Housing scholarship", sponsor: "Fund", type: "Scholarship", summary: "Housing award", source: "manual", deadline: "2027-05-01" },
+    { id: "nsf", title: "Robotics grant", sponsor: "NSF", type: "Grant", summary: "Robotics research", source: "nsf", deadline: "2027-05-01" },
+  ];
+  const sources = [
+    { id: "nsf", name: "National Science Foundation" },
+    { id: "ca", name: "California Grants Portal" },
+  ];
+  const search = (request) =>
+    research({ request, profile: {}, items, sources, today: "2026-12-20" }, rank, async () => null);
+  assert.deepEqual((await search("not climate grants")).matches.map((row) => row.id).sort(), ["housing", "nsf"]);
+  assert.deepEqual((await search("housing grants or scholarships")).matches.map((row) => row.id).sort(), ["aid", "housing"]);
+  assert.deepEqual((await search("NSF or California climate grants")).matches.map((row) => row.id), ["climate"]);
+});
+
+test("short topic names and sponsor labels do not widen or drop the search", async () => {
+  const items = [
+    { id: "ai", title: "AI research grant", sponsor: "Lab", type: "Grant", summary: "Machine learning", source: "nsf", deadline: "2027-05-01" },
+    { id: "other", title: "Robotics grant", sponsor: "Lab", type: "Grant", summary: "Robotics research", source: "nsf", deadline: "2027-05-01" },
+    { id: "school", title: "K-12 classroom grant", sponsor: "Fund", type: "Grant", summary: "Classroom supplies", source: "ca", deadline: "2027-05-01" },
+    { id: "named", title: "Community projects", sponsor: "Department of Housing", type: "Grant", summary: "Road repair", source: "grants", deadline: "2027-05-01" },
+    { id: "house", title: "Affordable homes", sponsor: "City", type: "Grant", summary: "Housing construction", source: "grants", deadline: "2027-05-01" },
+  ];
+  const search = (request) =>
+    research({ request, profile: {}, items, sources: [], today: "2026-12-20" }, rank, async () => null);
+  assert.deepEqual((await search("Find AI grants")).matches.map((row) => row.id), ["ai"]);
+  assert.deepEqual((await search("K-12 grants")).matches.map((row) => row.id), ["school"]);
+  assert.deepEqual((await search("housing grants")).matches.map((row) => row.id), ["house"]);
+});
+
+test("a kept model message still says how many matches were left out", async () => {
+  const many = Array.from({ length: 9 }, (_, index) => ({
+    id: `g${index}`,
+    title: `Community grant ${index}`,
+    sponsor: "Fund",
+    type: "Grant",
+    summary: "Community projects",
+    source: "manual",
+    deadline: "2027-05-01",
+  }));
+  const result = await research(
+    { request: "Find grants", profile: {}, items: many, sources: [], today: "2026-12-20" },
+    async (_system, data) =>
+      data.listings
+        ? { message: "Here are the matching grants.", matches: data.listings.map((row) => ({ id: row.id, reason: row.title })) }
+        : { type: "Grant" },
+    async () => null,
+  );
+  assert.equal(result.matches.length, 8);
+  assert.match(result.message, /8 of 9/);
+  assert.doesNotMatch(result.message, /\bfits?\b|\balign/i);
+});
+
+test("AI search ignores AIS and AI/AN, and housing search ignores applicant boilerplate", async () => {
+  const result = await research(
+    {
+      request: "Find AI grants",
+      profile: {},
+      items: [
+        { id: "ai", title: "AI research grant", sponsor: "Lab", type: "Grant", summary: "Artificial intelligence awards", source: "nsf", deadline: "2027-05-01" },
+        { id: "ais", title: "Aquatic invasive species", sponsor: "FWS", type: "Grant", summary: "State AIS plans", source: "grants", deadline: "2027-05-01" },
+        { id: "anan", title: "Cancer outcomes", sponsor: "NIH", type: "Grant", summary: "American Indians and Alaska Natives (AI/AN)", source: "grants", deadline: "2027-05-01" },
+        { id: "niaid", title: "Childhood asthma network", sponsor: "NIH", type: "Grant", number: "RFA-AI-28-007", summary: "Asthma clinical research", source: "grants", deadline: "2027-05-01" },
+      ],
+      sources: [],
+      today: "2026-12-20",
+    },
+    rank,
+    async () => null,
+  );
+  assert.deepEqual(
+    result.matches.map((row) => row.id),
+    ["ai"],
+  );
+  const housing = await research(
+    {
+      request: "housing grants",
+      profile: {},
+      items: [
+        { id: "homes", title: "Affordable homes", sponsor: "City", type: "Grant", summary: "Housing construction", source: "ca", deadline: "2027-05-01" },
+        { id: "bio", title: "Systems biology", sponsor: "NIH", type: "Grant", summary: "Infection research", source: "grants", deadline: "2027-05-01" },
+      ],
+      sources: [],
+      today: "2026-12-20",
+    },
+    rank,
+    async (id) =>
+      id === "bio"
+        ? {
+            summary: "Infection research",
+            eligibility: "Institutions of higher education, public housing authorities/Indian housing authorities, and nonprofits.",
+            instructions: "",
+          }
+        : null,
+  );
+  assert.deepEqual(
+    housing.matches.map((row) => row.id),
+    ["homes"],
+  );
+});
+
+test("NSF names both NSF feeds and Grants.gov notices from that sponsor", async () => {
+  const result = await research(
+    {
+      request: "NSF or California climate grants",
+      profile: {},
+      items: [
+        { id: "federal", title: "Climate dynamics", sponsor: "National Science Foundation", type: "Grant", summary: "Climate research", source: "grants", deadline: "2027-05-01" },
+        { id: "state", title: "Climate resilience", sponsor: "DWR", type: "Grant", summary: "Climate adaptation", source: "ca", deadline: "2027-05-01" },
+        { id: "other", title: "Climate office", sponsor: "NOAA", type: "Grant", summary: "Climate science", source: "grants", deadline: "2027-05-01" },
+        { id: "robot", title: "Robotics", sponsor: "National Science Foundation", type: "Grant", summary: "Robotics research", source: "nsf", deadline: "2027-05-01" },
+      ],
+      sources: [
+        { id: "nsf", name: "National Science Foundation" },
+        { id: "ca", name: "California Grants Portal" },
+        { id: "grants", name: "Grants.gov" },
+      ],
+      today: "2026-12-20",
+    },
+    rank,
+    async () => null,
+  );
+  assert.deepEqual(
+    result.matches.map((row) => row.id).sort(),
+    ["federal", "state"],
+  );
+});
+
+test("a topic that appears only in a later notice is still found", async () => {
+  const items = Array.from({ length: 81 }, (_, index) => ({
+    id: `g${index}`,
+    title: `Community grant ${index}`,
+    sponsor: "Fund",
+    type: "Grant",
+    summary: "Community projects",
+    source: "nsf",
+    deadline: "2027-05-01",
+  }));
+  const result = await research(
+    { request: "robotics grants", profile: {}, items, sources: [], today: "2026-12-20" },
+    rank,
+    async (id) =>
+      id === "g80"
+        ? { summary: "Robotics laboratory awards", eligibility: "Universities", instructions: "" }
+        : { summary: "Community projects", eligibility: "Cities", instructions: "" },
+  );
+  assert.deepEqual(
+    result.matches.map((row) => row.id),
+    ["g80"],
   );
 });

@@ -93,6 +93,14 @@ test("bad cache cannot break other sources and failed loads retry without losing
   assert.equal(store.snapshot().sources[0].error, null);
 });
 
+test("a closed notice leaves the current catalog", async (t) => {
+  const store = await catalog([source({ ...federal, deadline: null, closed: true })], await directory(t));
+  await store.refresh();
+  const { items, expired } = store.snapshot("2026-12-20");
+  assert.equal(items.length, 0);
+  assert.equal(expired[federal.id], "2026-12-20");
+});
+
 test("startup reuses fresh snapshots but refreshes at the original six-hour boundary", async (t) => {
   const dir = await directory(t);
   const now = Date.now();

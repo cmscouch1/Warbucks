@@ -192,6 +192,133 @@ test("filling what you can still drafts every field when one field is selected",
   assert.equal(result.proposals.length, 4);
 });
 
+test("invented names, short claims and reversed goals stay out of the draft", async () => {
+  const named = await draftApplication(
+    { request: "Write the career goals", profile, app, focus: 1 },
+    async () => ({ text: "I plan to teach chemistry with Jane Doe.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(named.proposals[0].text, "I plan to teach chemistry.");
+  assert.doesNotMatch(named.proposals[0].text, /Jane|Doe/);
+  const denied = await draftApplication(
+    { request: "Write the career goals", profile, app, focus: 1 },
+    async () => ({ text: "I have no plan to teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(denied.proposals[0].text, "I plan to teach chemistry.");
+  const refused = await draftApplication(
+    { request: "Write the career goals", profile, app, focus: 1 },
+    async () => ({ text: "I won't teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(refused.proposals[0].text, "I plan to teach chemistry.");
+  const unrelated = await draftApplication(
+    {
+      request: "Write the career goals",
+      profile: { ...profile, notes: "I am not available on weekends." },
+      app,
+      focus: 1,
+    },
+    async () => ({ text: "I do not plan to teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(unrelated.proposals[0].text, "I plan to teach chemistry.");
+  const dropped = await draftApplication(
+    {
+      request: "Write the career goals",
+      profile: { ...profile, goals: "I do not plan to teach chemistry." },
+      app,
+      focus: 1,
+    },
+    async () => ({ text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(dropped.proposals[0].text, "I do not plan to teach chemistry.");
+  const chemist = await draftApplication(
+    { request: "Write the career goals", profile, app, focus: 1 },
+    async () => ({ text: "I am a chemist.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(chemist.proposals[0].text, "I plan to teach chemistry.");
+});
+
+test("signatures stay blank and a short field name can scope the draft", async () => {
+  const signed = await draftApplication(
+    {
+      request: "Fill what you can",
+      profile,
+      app: {
+        ...app,
+        fields: [...app.fields, { label: "Signature", prompt: "Signature", kind: "entry", format: "txt" }],
+      },
+      focus: null,
+    },
+    async (_instruction, data) => {
+      assert.notEqual(data.field.label, "Signature");
+      return { text: "Ravi Patel", evidence: ["name"], missing: "" };
+    },
+  );
+  const signature = signed.proposals.find((proposal) => proposal.label === "Signature");
+  assert.equal(signature.text, "");
+  assert.match(signature.missing, /sign|blank|yourself/i);
+  const gpa = await draftApplication(
+    {
+      request: "Fill GPA",
+      profile: { ...profile, gpa: "3.8" },
+      app: {
+        ...app,
+        fields: [...app.fields, { label: "GPA", prompt: "GPA", kind: "entry", format: "txt" }],
+      },
+      focus: 0,
+    },
+    async () => ({ text: "3.8", evidence: ["gpa"], missing: "" }),
+  );
+  assert.deepEqual(
+    gpa.proposals.map((proposal) => proposal.label),
+    ["GPA"],
+  );
+  const planned = await draftApplication(
+    {
+      request: "I plan to teach chemistry. Fill what you can.",
+      profile,
+      app: {
+        ...app,
+        fields: [...app.fields, { label: "Plan", prompt: "Plan", kind: "entry", format: "txt" }],
+      },
+      focus: null,
+    },
+    async () => ({ text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" }),
+  );
+  assert.equal(planned.proposals.length, 5);
+  const both = await draftApplication(
+    { request: "Fill my career goals and budget", profile, app, focus: null },
+    async (_instruction, data) => {
+      assert.equal(data.field.label, "Career goals");
+      return { text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" };
+    },
+  );
+  assert.deepEqual(
+    both.proposals.map((proposal) => proposal.label).sort(),
+    ["Budget", "Career goals"],
+  );
+});
+
+test("a prompt that only mentions email or a budget does not share those facts", async () => {
+  await draftApplication(
+    {
+      request: "Write the career goals",
+      profile: { ...profile, email: "ravi@example.edu", phone: "555-0100" },
+      app: {
+        ...app,
+        fields: app.fields.map((field, index) =>
+          index === 1 ? { ...field, prompt: "Describe your career goals. You may email questions. Cell biology is optional." } : field,
+        ),
+      },
+      focus: 1,
+    },
+    async (_instruction, data) => {
+      assert.equal(data.profile.email, undefined);
+      assert.equal(data.profile.phone, undefined);
+      assert.equal(data.profile.budget, undefined);
+      return { text: "I plan to teach chemistry.", evidence: ["goals"], missing: "" };
+    },
+  );
+});
+
 test("missing notice fields can be proposed without writing the application", async () => {
   const result = await draftApplication(
     { request: "What do I still need?", profile, app: { item: app.item, fields: [] }, focus: null },

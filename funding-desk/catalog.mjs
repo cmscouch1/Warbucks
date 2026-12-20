@@ -125,7 +125,9 @@ export async function catalog(sources, directory) {
     // Expire only after merging: a federal close can be one of several rounds.
     for (const item of rows.values()) {
       const expires = item.lastDeadline || item.deadline;
-      if (!expires || expires >= today) items.push(item);
+      if (item.closed) {
+        for (const id of item.listingIds || [item.id]) expired[id] = expires || today;
+      } else if (!expires || expires >= today) items.push(item);
       else for (const id of item.listingIds || [item.id]) expired[id] = expires;
     }
     for (const source of status)

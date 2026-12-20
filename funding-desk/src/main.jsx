@@ -155,6 +155,7 @@ function App() {
   const results = editing ? [] : discover(pool, filter, profile, data.today, data.sources);
   const searchable = editing ? [] : discover(pool, { ...filter, q: "" }, profile, data.today, data.sources);
   const expiredOn = (item) => {
+    if (item.closed) return item.deadline || data.today;
     const last = data.expired?.[item.id] || item.lastDeadline || item.deadline;
     return last && last < data.today ? last : null;
   };
@@ -667,7 +668,11 @@ function Notice({ item, source, profile, saved, toggle, close, start, existing, 
       </p>
       <Facts item={full} />
       {expired && (
-        <p className="alert">This round closed on {date(expired)}. Check the sponsor for a new round.</p>
+        <p className="alert">
+          {full.closed && !full.deadline
+            ? "This notice is closed. Check the sponsor for a new round."
+            : `This round closed on ${date(expired)}. Check the sponsor for a new round.`}
+        </p>
       )}
       {conflict && (
         <p className="alert">
