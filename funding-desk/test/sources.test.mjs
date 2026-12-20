@@ -119,6 +119,41 @@ test('NSF reads the full solicitation, separating instructions from navigation a
   assert.equal(d.instructions.length, 60000);
 });
 
+test('OFA keeps every stated application deadline, including labeled rounds', async t => {
+  mockFetch(t, rss('https://www.opportunitiesforafricans.com/aub/', `
+    <guid>https://www.opportunitiesforafricans.com/?p=103614</guid><pubDate>Tue, 15 Dec 2026 10:15:57 +0000</pubDate>
+    <description><![CDATA[<p>Application Deadline: Online Graduate Scholarship: May 17, 2027.On-Campus Graduate Scholarships: March 15, 2027.</p>]]></description>`));
+  const [item] = await ofa.list();
+  assert.equal(item.deadline, '2027-03-15');
+  assert.equal(item.lastDeadline, '2027-05-17');
+});
+
+test('Grants.gov expires archived notices and labeled proposal due dates', async t => {
+  mockFetch(t,
+    { errorcode: 0, data: { startRecord: 0, hitCount: 2, oppHits: [
+      { id: '358036', title: 'FAIROS', agency: 'NSF', oppStatus: 'posted', openDate: '01/02/2024', closeDate: '' },
+      { id: '318918', title: 'Space Grant', agency: 'NASA', oppStatus: 'posted', openDate: '06/28/2019', closeDate: '' },
+    ] } },
+    { errorcode: 0, data: { id: 358036, synopsis: {
+      synopsisDesc: '<p>Funding Opportunity is Archived, Proposals are not accepted.</p>',
+      applicantEligibilityDesc: 'Institutions',
+    } } },
+    { errorcode: 0, data: { id: 318918, synopsis: {
+      synopsisDesc: '<p>Release Date: June 28, 2019; Proposals Due: September 23, 2019</p>',
+      applicantEligibilityDesc: 'Institutions',
+    } } },
+    { errorcode: 0, data: { id: 358036, synopsis: {
+      synopsisDesc: '<p>Funding Opportunity is Archived, Proposals are not accepted.</p>',
+      applicantEligibilityDesc: 'Institutions',
+    } } },
+  );
+  const items = await grants.list();
+  assert.equal(items[0].closed, true);
+  assert.equal(items[1].deadline, '2019-09-23');
+  const archived = await grants.detail(items[0]);
+  assert.equal(archived.closed, true);
+});
+
 test('OFA reads RSS dates and removes advertising from the full article', async t => {
   mockFetch(t, rss('https://www.opportunitiesforafricans.com/stem/', `
     <guid>https://www.opportunitiesforafricans.com/?p=123</guid><pubDate>Tue, 15 Dec 2026 10:15:57 +0000</pubDate>

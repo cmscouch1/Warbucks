@@ -37,7 +37,7 @@ export function Assistant({ scope, listings, app, focus, profile, onOpen, onAppl
       const body = await res.json();
       if (!res.ok) throw Error(body.error || "Could not prepare a response.");
       setResult(body);
-      setPicked(body.proposals ? defaultSelection(app.fields, body.proposals) : []);
+      setPicked(body.proposals ? defaultSelection(app.fields, body.proposals, request) : []);
     } catch (err) {
       setError(err.message);
     } finally {

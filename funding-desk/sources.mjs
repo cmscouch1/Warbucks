@@ -74,6 +74,21 @@ function date(value) {
   return parsed.getUTCDate() === Number(day) ? parsed.toISOString().slice(0, 10) : null;
 }
 
+function datesIn(value) {
+  return [...new Set((String(value || '').match(datePattern) || []).map(date).filter(Boolean))].sort();
+}
+
+function labeledDue(text) {
+  const dates = [];
+  const pattern = /(?:proposals?\s+due|proposal submission date(?: has been updated)? to|application deadline|due no later than|close date)\s*:?\s*([^.;\n]{0,48})/gi;
+  for (const match of String(text || '').matchAll(pattern)) dates.push(...datesIn(match[1]));
+  return dates.sort().at(-1) || null;
+}
+
+function archived(text) {
+  return /funding opportunity is archived|proposals are not accepted/i.test(text || '');
+}
+
 function scholarshipAward(label) {
   const award = clean(label) || null;
   const amounts = award && !/at least|minimum|CAD|Canadian/i.test(award)
@@ -116,9 +131,25 @@ const grants = {
           type: /\bfellowships?\b/i.test(hit.title) ? 'Fellowship' : 'Grant',
           url: `https://www.grants.gov/search-results-detail/${hit.id}`,
           ...deadlineFields(date(hit.closeDate), hit.closeDate), posted: date(hit.openDate), amount: null, award: null,
+          ...(hit.closeDate ? {} : { undated: true }),
         });
       }
-      if (items.length >= hitCount) return items;
+      if (items.length >= hitCount) {
+        // Posted rows can omit a close date even when the notice is archived or already due.
+        for (const item of items) {
+          if (!item.undated) continue;
+          delete item.undated;
+          try {
+            const loaded = await grants.detail(item);
+            if (loaded.closed) item.closed = true;
+            if (loaded.deadline) Object.assign(item, deadlineFields(loaded.deadline, loaded.rawDeadline || loaded.deadline));
+            if (loaded.lastDeadline) item.lastDeadline = loaded.lastDeadline;
+          } catch {
+            /* Keep the posted row if its notice cannot be read. */
+          }
+        }
+        return items;
+      }
     }
   },
   async detail(item) {
@@ -135,13 +166,16 @@ const grants = {
     if (!summary) throw new Error('Empty Grants.gov synopsis');
     const eligibility = lines(plain(s.applicantEligibilityDesc), ...applicants.map(a => plain(a.description)));
     const amount = Number(s.awardCeiling);
-    const deadline = date(s.responseDateStr);
+    const notice = [plain(s.responseDateDesc), summary, eligibility].filter(Boolean).join('\n');
+    const deadline = date(s.responseDateStr) || labeledDue(notice);
+    const closed = archived(notice);
     return {
       summary, eligibility, applicants: applicants.map(a => String(a.id)),
       instructions: lines(plain(s.responseDateDesc), summary, eligibility),
       links: links($('a'), grants.url),
       ...(amount > 0 && Number.isFinite(amount) && { amount, award: `$${amount.toLocaleString('en-US')}` }),
-      ...(deadline && deadlineFields(deadline, s.responseDateStr)),
+      ...(deadline && deadlineFields(deadline, s.responseDateStr || deadline)),
+      ...(closed && { closed: true }),
     };
   },
 };
@@ -286,11 +320,13 @@ const ofa = {
       const id = value('guid').match(/[?&]p=(\d+)/)?.[1] || new URL(item.url).pathname.split('/')[1];
       if (!id) throw new Error('Missing scholarship identifier');
       const summary = plain(value('description')).split('\n')[0];
-      const deadline = date(summary.match(/Application Deadline:\s*([^.:]{1,45})/i)?.[1]);
+      const dates = datesIn(summary.match(/Application Deadline:\s*([\s\S]{1,180})/i)?.[1]);
+      const deadline = dates[0] || null;
+      const lastDeadline = dates.length > 1 ? dates.at(-1) : null;
       return {
         ...item, id: `ofa:${id}`, source: 'ofa', sponsor: 'Via Opportunities for Africans',
         type: /fellowship/i.test(item.title) ? 'Fellowship' : 'Scholarship',
-        award: item.title.match(/\bFully Funded\b/i)?.[0] || null, deadline, summary,
+        award: item.title.match(/\bFully Funded\b/i)?.[0] || null, deadline, lastDeadline, summary,
       };
     });
   },

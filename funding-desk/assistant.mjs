@@ -90,7 +90,7 @@ export async function assist(input, store, ask) {
     const item =
       byId.get(listing.id) ??
       (listing.source === "manual" && typeof listing.title === "string" && typeof listing.sponsor === "string"
-        ? pick(listing, ["id", "title", "sponsor", "source", "deadline", "type"])
+        ? pick(listing, ["id", "title", "sponsor", "source", "deadline", "type", "award", "amount", "summary"])
         : null);
     if (item && (!item.deadline || item.deadline >= today))
       selected.set(listing.id, { ...item, id: listing.id });

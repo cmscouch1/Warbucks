@@ -44,8 +44,8 @@ export function contextFor({ app, focus, profile, scope, listings }) {
   return {
     scope,
     profile: { kind, topics, location, school, major, project, organization },
-    listings: listings.map(({ id, source, title, sponsor, type, deadline }) =>
-      source === "manual" ? { id, source, title, sponsor, type, deadline } : { id },
+    listings: listings.map(({ id, source, title, sponsor, type, deadline, award, amount, summary }) =>
+      source === "manual" ? { id, source, title, sponsor, type, deadline, award, amount, summary } : { id },
     ),
   };
 }
@@ -93,7 +93,8 @@ export function applyProposals(original, selected) {
   return { fields, first: indices.values().next().value };
 }
 
-export function defaultSelection(fields, proposals) {
+export function defaultSelection(fields, proposals, request = "") {
+  if (/\b(?:still missing|still need|what is still|what do i still)\b/i.test(request)) return [];
   return proposals
     .map((p, i) => {
       const f = preview(fields, p);
