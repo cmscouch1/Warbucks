@@ -1,0 +1,12 @@
+{
+  "version": "1.19.0",
+  "covered": [
+    "bash",
+    "css",
+    "java",
+    "python",
+    "react",
+    "typescript"
+  ],
+  "updated": 1798581910.0364733
+}
